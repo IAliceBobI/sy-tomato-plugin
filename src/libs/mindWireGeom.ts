@@ -3,6 +3,8 @@
 // 随滚动走，滚动期零重算。块级出线点为现役 getEdgePoint 行为原样迁移（块级现状不动）。
 // 箭头（2026-11 流动兔反馈三件小改之一）：wordWireGeometry 多给 heads（箭头尖指向词的
 // 单位向量），箭头三角形的长度与顶点在本文件末尾，渲染层只管填色挂 svg。
+// 岔开（设计 2026-11-27-mindwire-chain-design.md「四、怎么画」第 8 条）：wordWireGeometry 末尾多一个
+// spread（同一对节点之间这是第几条线），只动控制点不动出线点。
 
 export interface Pt {
     x: number;
@@ -105,24 +107,34 @@ export function topAnchorOffset(gapAbove: number): number {
     return clamp(gapAbove * 0.5, 4, EP_GAP);
 }
 
+/** 岔开一档的量（px）：同一对节点之间第几条线，弧就多垂（跨行是多鼓）几档——设计
+ *  2026-11-27-mindwire-chain-design.md「四、怎么画」第 8 条，数值是实现侧定的 */
+const SPREAD_STEP = 6;
+
 /** 词级贝塞尔完整几何（spec §12.2，一次判定无迭代）：同行（盒中心纵向差≤24）=
  *  双底缘下垂弧现状原样（sag 数学 □5 拍板不动）；跨行=方向感知缘——对端在上→本端
  *  顶缘 (cx, top−eTop) 出线（用户反馈「线从上下来不穿词、落在词顶」），控制臂改按
- *  端点纵距 span 计算+短距封顶（span<29 倒挂时防大臂甩进两端词带） */
+ *  端点纵距 span 计算+短距封顶（span<29 倒挂时防大臂甩进两端词带）。
+ *  spread＝岔开：同一对节点之间这是第几条线（0＝不偏移，不传就是它，出来的数和没有这个参数时
+ *  一样）。只动控制点、不动出线点：同行弧的控制点再往下垂几档；跨行线的两个控制点往同一侧（右）
+ *  挪几档，线中段跟着鼓出去（两个词正上下对齐时也分得开）。heads 跟着控制点走（箭头贴着线到
+ *  端点的方向）；ends 不受影响（圆点在词上） */
 export function wordWireGeometry(
     b1: WordBox, b2: WordBox,
     gapAbove1 = Infinity, gapAbove2 = Infinity,
+    spread = 0,
 ): WordWireGeometry {
     const cy1 = (b1.top + b1.bottom) / 2;
     const cy2 = (b2.top + b2.bottom) / 2;
     const dx = Math.abs(b2.cx - b1.cx);
+    const bow = spread * SPREAD_STEP;
     if (Math.abs(cy2 - cy1) <= SAME_LINE_DY) {
         let sag = clamp(dx * 0.2 + 12, 12, 40);
         if (dx < (b1.w + b2.w) / 2) sag *= 1.5;
         const y1 = b1.bottom + EP_GAP;
         const y2 = b2.bottom + EP_GAP;
         const qx = (b1.cx + b2.cx) / 2;
-        const qy = Math.max(y1, y2) + sag;
+        const qy = Math.max(y1, y2) + sag + bow;
         return {
             d: `M ${b1.cx} ${y1} Q ${qx} ${qy} ${b2.cx} ${y2}`,
             mid: { x: (b1.cx + 2 * qx + b2.cx) / 4, y: (y1 + 2 * qy + y2) / 4 },
@@ -154,18 +166,20 @@ export function wordWireGeometry(
     const c1y = y1 + arm * a1;
     const c2y = y2 + arm * a2;
     return {
-        d: `M ${b1.cx} ${y1} C ${b1.cx} ${c1y} ${b2.cx} ${c2y} ${b2.cx} ${y2}`,
-        // C1.x=p1.x、C2.x=p2.x → 中点 x 即两端均值；C1y+C2y≡y1+y2 → mid.y=(y1+y2)/2
+        d: `M ${b1.cx} ${y1} C ${b1.cx + bow} ${c1y} ${b2.cx + bow} ${c2y} ${b2.cx} ${y2}`,
+        // C1.x=p1.x+bow、C2.x=p2.x+bow → 中点 x＝两端均值＋0.75×bow；C1y+C2y≡y1+y2 → mid.y=(y1+y2)/2
         mid: {
-            x: (b1.cx + b2.cx) / 2,
+            x: (b1.cx + b2.cx) / 2 + 0.75 * bow,
             y: (y1 + 3 * c1y + 3 * c2y + y2) / 8,
         },
         ends: [
             { edge: e1, y: y1, dotY: e1 === "bottom" ? b1.bottom + (EP_GAP - DOT_AFTER) : y1 + DOT_AFTER },
             { edge: e2, y: y2, dotY: e2 === "bottom" ? b2.bottom + (EP_GAP - DOT_AFTER) : y2 + DOT_AFTER },
         ],
-        // 箭头尖指向本端词：底缘出线朝上、顶缘出线朝下（控制臂 a 的反方向）
-        heads: [{ x: 0, y: -a1 }, { x: 0, y: -a2 }],
+        // 箭头尖指向本端词：线离开端点的方向是「端点→控制点」＝(bow, 臂×a)，反过来就是 (−bow, −臂×a)；
+        // 不岔开时就是竖直的——底缘出线朝上、顶缘出线朝下（控制臂 a 的反方向）。
+        // x 写成 0 − bow 而不是 −bow：bow 为 0 时 −bow 是负零，出来的向量和改动前差一个符号
+        heads: [unit({ x: 0 - bow, y: -arm * a1 }), unit({ x: 0 - bow, y: -arm * a2 })],
     };
 }
 

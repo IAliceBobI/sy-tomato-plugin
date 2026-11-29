@@ -10643,6 +10643,112 @@ export class TomatoI18n extends TomatoI18nABC {
             default: return "Word wires connect within one document";
         }
     }
+    // 一个词可以挂多条线（设计 docs/superpowers/specs/2026-11-27-mindwire-chain-design.md「五、怎么连」第 4 条、
+    // 「六、出错怎么办」第 3 条，MindWire startWordWire/finishWordWire）：选词判定和写入失败的提示
+    public get 这几个字已经有线了() {
+        switch (this.lang) {
+            case "zh_CN": return "这几个字已经有线了";
+            case "zh_CHT": return "這幾個字已經有線了";
+            case "ja_JP": return "この文字にはすでに線が引かれています";
+            case "en_US":
+            default: return "These words already have a wire";
+        }
+    }
+    public get 这个词已经在这条线上了() {
+        switch (this.lang) {
+            case "zh_CN": return "这个词已经在这条线上了";
+            case "zh_CHT": return "這個詞已經在這條線上了";
+            case "ja_JP": return "この語はすでにこの線上にあります";
+            case "en_US":
+            default: return "This word is already on this wire";
+        }
+    }
+    public get 没连上再试一次() {
+        switch (this.lang) {
+            case "zh_CN": return "没连上，再试一次";
+            case "zh_CHT": return "沒連上，再試一次";
+            case "ja_JP": return "接続できませんでした。もう一度やり直してください";
+            case "en_US":
+            default: return "Couldn't connect. Please try again";
+        }
+    }
+    // 给已有的线加词（设计 2026-11-27-mindwire-chain-design.md「五、怎么连」第 3 条，MindWire beginAddWord / finishAddWord）：
+    // 线的小条上三个钮的提示，同时也是划词工具条上连线钮、右键菜单项跟着变成的文字；后三条是顶部小条的那句话
+    public get 加到线头() {
+        switch (this.lang) {
+            case "zh_CN": return "加到线头";
+            case "zh_CHT": return "加到線頭";
+            case "ja_JP": return "線の先頭に追加";
+            case "en_US":
+            default: return "Add to start of wire";
+        }
+    }
+    public get 加到线尾() {
+        switch (this.lang) {
+            case "zh_CN": return "加到线尾";
+            case "zh_CHT": return "加到線尾";
+            case "ja_JP": return "線の末尾に追加";
+            case "en_US":
+            default: return "Add to end of wire";
+        }
+    }
+    public get 插进这段中间() {
+        switch (this.lang) {
+            case "zh_CN": return "插进这段中间";
+            case "zh_CHT": return "插進這段中間";
+            case "ja_JP": return "この区間の間に挿入";
+            case "en_US":
+            default: return "Insert between these two";
+        }
+    }
+    public get 选一个词加到线头() {
+        switch (this.lang) {
+            case "zh_CN": return "选一个词，加到线头";
+            case "zh_CHT": return "選一個詞，加到線頭";
+            case "ja_JP": return "語をひとつ選ぶと、線の先頭に追加します";
+            case "en_US":
+            default: return "Pick a word to add to the start of the wire";
+        }
+    }
+    public get 选一个词加到线尾() {
+        switch (this.lang) {
+            case "zh_CN": return "选一个词，加到线尾";
+            case "zh_CHT": return "選一個詞，加到線尾";
+            case "ja_JP": return "語をひとつ選ぶと、線の末尾に追加します";
+            case "en_US":
+            default: return "Pick a word to add to the end of the wire";
+        }
+    }
+    public get 选一个词插进这段中间() {
+        switch (this.lang) {
+            case "zh_CN": return "选一个词，插进这段中间";
+            case "zh_CHT": return "選一個詞，插進這段中間";
+            case "ja_JP": return "語をひとつ選ぶと、この区間の間に挿入します";
+            case "en_US":
+            default: return "Pick a word to insert between these two";
+        }
+    }
+    // 旧线升级（设计 2026-11-27-mindwire-chain-design.md「三、旧线怎么兼容」第 4、5 条，MindWire upgradeLegacyWire）：
+    // 在旧线的词上连线、给旧线加词，要先把那条旧线升级成新记法。升级的六个步骤里任何一步没做成都停、不回滚，
+    // 「正在升级」的标记留着，用户再点一次会接着做；长文档里只看得到一端、另一端其实在没加载出来的部分里时不升级
+    public get 升级没完成再试一次() {
+        switch (this.lang) {
+            case "zh_CN": return "升级没完成，再试一次";
+            case "zh_CHT": return "升級沒完成，再試一次";
+            case "ja_JP": return "アップグレードが完了しませんでした。もう一度やり直してください";
+            case "en_US":
+            default: return "Upgrade didn't finish. Please try again";
+        }
+    }
+    public get 另一头还没显示出来翻到它那里再连() {
+        switch (this.lang) {
+            case "zh_CN": return "这条线的另一头还没显示出来，翻到它那里再连";
+            case "zh_CHT": return "這條線的另一頭還沒顯示出來，翻到它那裡再連";
+            case "ja_JP": return "この線のもう一方の端はまだ表示されていません。そこまでスクロールしてからつないでください";
+            case "en_US":
+            default: return "The other end of this wire isn't on screen yet. Scroll to it and connect there";
+        }
+    }
     // 表格单元格的内层编辑器只有右键时内核才递给插件：快捷键/工具条入口没右键过就写不了
     // （硬写内核弹「状态异常」，MindWire setWordMark/removeWordMark）——按动作给两句话。
     // 括号里那句是给「整页刚打开、还没在正文里点过」准备的：那时单元格里右键菜单没有连线项

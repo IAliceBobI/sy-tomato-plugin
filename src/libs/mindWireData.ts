@@ -1,4 +1,9 @@
 // □2 词级导线数据链纯函数（spec docs/tomato-mindwire-visual-spec.md §3/D12）。
+// 2026-11「一个词可以挂多条线」起（设计 docs/superpowers/specs/2026-11-27-mindwire-chain-design.md
+// 「一、架构」第 6 条）：这里记的「一个线号链接连两个词」是旧记法，数据不动、照常能读能改。本文件只留旧线的
+// 读取和兼容——解析旧属性、配对（groupWordWires）、孤儿清理用的纯函数；新记法（词上一个节点标记＋文档根属性
+// custom-mindwire-chains）的读写全在 mindWireChain.ts，新逻辑不再往这里加。旧线读的时候在内存里翻译成只有
+// 两个节点的线（mindWireChain.ts 的 legacyChainModels），重画时旧线号的孤儿清理也还在（见下半段）。
 // 词级锚点=批注同款 setInlineMark('a') 标记对：href 前缀 #tomato-mindwire-<wireId>
 // 与批注 #tomato-anno- 天然隔离；关系类型存文档根块属性 custom-mindwire-relations
 // （JSON map，改关系只写属性不动标记）；孤儿=线真没了的属性条目——不是「页面上没有」，长文档
@@ -8,7 +13,7 @@
 // 文档根块属性 custom-mindwire-arrows（JSON map，线号→值），读写/清理/方向判定在下半段。
 // 一条线在页面上可能不止两个端（连线词的一部分被上色/加粗，标记被切开）：紧挨着的片段先并成一个端点，
 // 再取前两个端点，见 groupWordWires。
-// 渲染接线见 MindWire.ts；曲线几何见 mindWireGeom.ts。
+// 渲染接线见 MindWire.ts（旧线和新线都走线模型，drawChain）；曲线几何见 mindWireGeom.ts。
 
 export const WORD_WIRE_HREF_PREFIX = "#tomato-mindwire-";
 export const RELATIONS_ATTR = "custom-mindwire-relations";
@@ -63,7 +68,7 @@ export interface GroupedWordWires<T> {
     pairs: { wireId: string; ends: [T, T] }[];
     /** 没当成端点的片段，按线号、DOM 顺序：被切开的词里不靠外的那些片段、第三个及以后的端点（副本）。
      *  它们不是端点，但 CSS 圆点是按选择器给每个带链接的片段画的、线色只写在两端上——渲染层要拿这份去
-     *  藏圆点（MindWire.ts drawWordOne），否则中间片段露出回退的 4 号色圆点，像一个没连线的端点 */
+     *  藏圆点（MindWire.ts drawChain），否则中间片段露出回退的 4 号色圆点，像一个没连线的端点 */
     middles: Map<string, T[]>;
     /** 单端 wireId（不成线；仍在 seen 里，孤儿判定不算它） */
     singles: Set<string>;

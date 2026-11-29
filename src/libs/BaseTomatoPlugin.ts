@@ -1,6 +1,8 @@
 import { Plugin } from "siyuan";
+import type { ICommand } from "siyuan";
 import { newID } from "stonev5-utils";
 import type { ToolCaller } from "./agentTools";
+import { keepDefaultHotkey } from "./defaultHotkey";
 
 declare global {
     interface Window {
@@ -60,6 +62,11 @@ export class BaseTomatoPlugin extends Plugin {
     }
     constructor(options: any) {
         super(options)
+    }
+    /** 注册命令前先给命令装上「盘上没存过键位时按默认键触发」的保护——不装的话，冷启动后这类命令的
+     *  默认快捷键按不出来（思源 #21711，机制和做法见 libs/defaultHotkey.ts） */
+    public addCommand(command: ICommand) {
+        super.addCommand(keepDefaultHotkey(command, this.name))
     }
     loadProgStore: (p: BaseTomatoPlugin) => void;
     loadStore: (p: BaseTomatoPlugin) => void;

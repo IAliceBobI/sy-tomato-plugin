@@ -188,7 +188,9 @@ export async function migrateLegacyHotkeys(pluginName: string, plan: Array<[lang
  * 键位表里找不到。原先这里遇到没条目直接返回 false：键帽点了停在「按下新组合键…」也没有提示，
  * 要等插件热重载一次才好。官方键位面板是条目不在就建（app/src/plugin/keymap.ts
  * setPluginKeymapCustom），这里同款：default 取命令对象上的 hotkey（内核 addCommand 写进去的
- * keymapItem.default，app/src/plugin/index.ts addCommand）。默认键本身照常能用，不受这件事影响（实测）。
+ * keymapItem.default，app/src/plugin/index.ts addCommand）。默认键分两种（2026-11-27 mw-small 实测，机制见
+ * docs/agents/debugging/kernel/ui/keymap-protocol.md）：有划词工具条项、和命令同键的（快捷颜色四个都是）
+ * 照样能用——有选区时按键走工具条那条路，不经键位表；没有工具条项的纯命令默认键会失效，条目落盘后才正常。
  */
 export async function setPluginHotkey(pluginName: string, langKey: string, custom: string | null): Promise<boolean> {
     const km: any = (Siyuan as any)?.config?.keymap;

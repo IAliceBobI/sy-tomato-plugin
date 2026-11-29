@@ -277,6 +277,9 @@ async function resolveParentChain(
     }
 }
 
+/** 读块属性的接口（getBlockAttrs / getBlockAttrsOrNull 共用） */
+const BLOCK_ATTRS_URL = "/api/attr/getBlockAttrs";
+
 export const siyuan = {
     async pushMsg(msg: string, timeoutMs = 7000) {
         const url = "/api/notification/pushMsg";
@@ -931,8 +934,19 @@ export const siyuan = {
         return siyuan.call("/api/attr/batchGetBlockAttrs", { ids });
     },
     async getBlockAttrs(id: string): Promise<AttrType> {
-        const r = await siyuan.call("/api/attr/getBlockAttrs", { id });
+        const r = await siyuan.call(BLOCK_ATTRS_URL, { id });
         return r ?? {}
+    },
+    /** getBlockAttrs 的「读不回来就回 null」版：内核回错误码、传输断了、交回来的不是属性表 → null；
+     *  这个块一个属性都没有 → {}。getBlockAttrs 把前几种也吞成 {}，调用方分不出「没有」和「没读到」——
+     *  顺手取个值的无所谓，照着读回来的整份属性算写回值的分不出就要出事：读失败当成「没有」写回去，
+     *  原有的全被冲掉（思维导线的线记录是一个属性存整篇的线，MindWire.ts 里改线记录的读-改-写走这个） */
+    async getBlockAttrsOrNull(id: string): Promise<AttrType | null> {
+        const r = await siyuan.call(BLOCK_ATTRS_URL, { id });
+        if (!r || typeof r !== "object" || Array.isArray(r)) return null;
+        // call 在 code=0 却没有 data 时交回来的是整个响应对象；内核给的属性表是 map[string]string
+        if (typeof Response !== "undefined" && r instanceof Response) return null;
+        return Object.values(r).every((v) => typeof v === "string") ? r as AttrType : null;
     },
     async getNotebookConf(notebookID: string): Promise<GetNotebookConf> {
         return siyuan.call("/api/notebook/getNotebookConf", { "notebook": notebookID });

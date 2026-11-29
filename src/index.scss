@@ -192,12 +192,23 @@ html[data-theme-mode="dark"] {
    正交区分；前缀限定选择器不碰批注/普通链接；圆点 absolute 伪元素零布局占位。
    accent 变量由渲染管线按关系色写 span inline（免费档全线 color4 兜底）。
    ===================================================================== */
+// 词上带链接标记的两种词，样式同进同出：旧线号的链接（#tomato-mindwire-线号）和新记法的节点标记
+// （#tomato-mindnode-节点号，设计 2026-11-27-mindwire-chain-design.md「四、怎么画」第 10 条：节点身上的
+// 圆点和淡背景沿用现在锚词的）。只补新前缀、旧规则原样。data-type 用 ~= 词匹配：内核把加粗等行内格式
+// 并进锚 span 成复合词表（"strong a"），精确匹配漏带格式的词。
+// 这个变量是逗号列表：要用就整条选择器都是它（#{$tomato-wire-mark} {…}），带前缀/后缀的写法嵌在它里面
+// （html[data-theme-mode="dark"] { #{$tomato-wire-mark} {…} }、&.tomato-mind-wire-top::after {…}）——
+// 直接在它前后拼文字（#{$tomato-wire-mark}.cls、html[x] #{$tomato-wire-mark}）编译出来的选择器只有一头
+// 带上那段文字（tests/unit/mindWireDraw.test.ts 样式那一组盯着）
+$tomato-wire-mark: '.protyle-wysiwyg span[data-type~="a"][data-href^="#tomato-mindwire-"]',
+  '.protyle-wysiwyg span[data-type~="a"][data-href^="#tomato-mindnode-"]';
+
 // 词级 path 修饰类：round 圆头短虚线更精致（块级保持 butt 现状，spec §4.1.3）
 .tomato-mind-wire-path--word {
   stroke-linecap: round;
 }
 
-.protyle-wysiwyg span[data-type~="a"][data-href^="#tomato-mindwire-"] {
+#{$tomato-wire-mark} {
   color: inherit;
   text-decoration-line: none;
   cursor: pointer;
@@ -433,8 +444,12 @@ html[data-theme-mode="dark"] {
 
 // 迷你条「箭头」钮（设计 2026-11-25-mindwire-small-batch-design.md「一、箭头」，不分免费/Pro）：
 // 方钮同删除钮，图标=思源自带 #iconForward；开着时 aria-pressed="true"=按下态
-// （状态栏番茄钟运行档位同款配色）
-.tomato-mind-wire-arrow-btn {
+// （状态栏番茄钟运行档位同款配色）。
+// 「加到线头」「加到线尾」「插进这段中间」三个加词钮（设计 2026-11-27-mindwire-chain-design.md「四、怎么画」第 6 条、
+// 「五、怎么连」第 3 条）和箭头钮是同一副长相：一样大的方钮、12px 图标（#iconLeft / #iconRight / #iconAdd）、
+// 悬停亮主色。它们没有「开着」这一说，不带 aria-pressed，下面那条按下态只落在箭头钮上
+.tomato-mind-wire-arrow-btn,
+.tomato-mind-wire-add-btn {
   width: 20px;
   height: 20px;
   padding: 0;
@@ -455,12 +470,12 @@ html[data-theme-mode="dark"] {
     background: var(--b3-list-hover, var(--b3-theme-surface-lighter));
     border-radius: 4px;
   }
+}
 
-  &[aria-pressed="true"] {
-    color: var(--b3-theme-primary);
-    background-color: var(--b3-theme-primary-lightest);
-    border-radius: 4px;
-  }
+.tomato-mind-wire-arrow-btn[aria-pressed="true"] {
+  color: var(--b3-theme-primary);
+  background-color: var(--b3-theme-primary-lightest);
+  border-radius: 4px;
 }
 
 .tomato-mind-wire-x {
@@ -1291,7 +1306,7 @@ html[data-tomato-anno-underline="ring-bead"] .protyle-wysiwyg {
 // 触屏无 hover 也可辨（非 hover 等价天然满足）。变量化供 flash keyframes 首尾帧
 // 引用（防首尾 transparent 洗掉常态底的二次闪烁）。hot 18% 特异性更高，单值覆盖
 // 不叠加（勿在此再加混合）
-.protyle-wysiwyg span[data-type~="a"][data-href^="#tomato-mindwire-"] {
+#{$tomato-wire-mark} {
   --tomato-mind-wire-word-bg: color-mix(in srgb, var(--tomato-mind-wire-accent, var(--b3-font-color4)) 10%, transparent);
   background-color: var(--tomato-mind-wire-word-bg);
   border-radius: 2px; // 常态底色有了可见边界，圆角对齐 hot 档
@@ -1299,15 +1314,19 @@ html[data-tomato-anno-underline="ring-bead"] .protyle-wysiwyg {
 
 // 暗色提档：思源权威判别通道 html[data-theme-mode]（批注段同款，不裸用 prefers-color-scheme）；
 // 暗底同比例混合可感性低，批注 12→15 先例同构收 13%
-html[data-theme-mode="dark"] .protyle-wysiwyg span[data-type~="a"][data-href^="#tomato-mindwire-"] {
-  --tomato-mind-wire-word-bg: color-mix(in srgb, var(--tomato-mind-wire-accent, var(--b3-font-color4)) 13%, transparent);
+html[data-theme-mode="dark"] {
+  #{$tomato-wire-mark} {
+    --tomato-mind-wire-word-bg: color-mix(in srgb, var(--tomato-mind-wire-accent, var(--b3-font-color4)) 13%, transparent);
+  }
 }
 
 // 顶缘锚圆点（D13）：对端在上方时本端词顶出线，点翻字顶上方悬浮（底缘镜像：
 // 中心≈字顶−4.5px，与曲线起点 y=top−8 衔接）；隔离环/hot scale(1.4) 规格沿用
-.protyle-wysiwyg span[data-type~="a"][data-href^="#tomato-mindwire-"].tomato-mind-wire-top::after {
-  bottom: auto;
-  top: -7px;
+#{$tomato-wire-mark} {
+  &.tomato-mind-wire-top::after {
+    bottom: auto;
+    top: -7px;
+  }
 }
 
 // graphbox 期4 单击轻联动：编辑器对应块淡高亮 2s 渐隐（不滚动不抢焦点）。

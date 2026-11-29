@@ -10,12 +10,14 @@
         isMobile,
         oncancel,
         onclosed,          // 退场动画放完（或兜底超时）——调用方此时 unmount
+        hint = null,       // 整句提示（正在给某条线加词：「选一个词，加到线尾」，设计 2026-11-27-mindwire-chain-design.md「五、怎么连」第 3 条）；不给＝待连的起点那一套
     }: {
         word: string;
         accent: string;
         isMobile: boolean;
         oncancel: () => void;
         onclosed: () => void;
+        hint?: string | null;
     } = $props();
 
     let root: HTMLDivElement;
@@ -69,7 +71,8 @@
 
 <div class="tomato-mind-wire-pending" bind:this={root} style="--tomato-mind-wire-accent: {accent}" role="status">
     <span class="tomato-mind-wire-pending-dot"></span>
-    <span class="tomato-mind-wire-pending-text">{tomatoI18n.已选}「{word}」 · {tomatoI18n.请选终点}</span>
+    <!-- 整句提示（加词）和待连起点那一套二选一：写在同一行，免得多出空白（这一格 nowrap＋ellipsis） -->
+    <span class="tomato-mind-wire-pending-text">{#if hint}{hint}{:else}{tomatoI18n.已选}「{word}」 · {tomatoI18n.请选终点}{/if}</span>
     {#if isMobile}
         <button class="tomato-mind-wire-pending-x" aria-label={tomatoI18n.取消} onclick={() => { if (!closing) oncancel(); }}>
             <svg><use xlink:href="#iconClose"></use></svg>
