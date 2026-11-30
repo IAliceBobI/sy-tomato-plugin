@@ -215,7 +215,7 @@ $tomato-wire-mark: '.protyle-wysiwyg span[data-type~="a"][data-href^="#tomato-mi
   position: relative;
   transition: background-color 0.15s;
 
-  // 圆点中心 ≈ 字底+4.5px，曲线起点 y=rect.bottom+8 与之衔接（spec §4.1.1）
+  // 圆点中心 ≈ 字底+4.5px，曲线起点 y=rect.bottom+11（顶缘 6~11）与之衔接（spec §4.1.1）
   &::after {
     content: "";
     position: absolute;
@@ -1321,7 +1321,7 @@ html[data-theme-mode="dark"] {
 }
 
 // 顶缘锚圆点（D13）：对端在上方时本端词顶出线，点翻字顶上方悬浮（底缘镜像：
-// 中心≈字顶−4.5px，与曲线起点 y=top−8 衔接）；隔离环/hot scale(1.4) 规格沿用
+// 中心≈字顶−4.5px，与曲线起点 y=top−11 衔接（顶缘 6~11））；隔离环/hot scale(1.4) 规格沿用
 #{$tomato-wire-mark} {
   &.tomato-mind-wire-top::after {
     bottom: auto;

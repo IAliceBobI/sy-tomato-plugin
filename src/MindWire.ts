@@ -12,7 +12,7 @@ import { addIfVisible } from "./libs/menuManager";
 import { tomatoI18n } from "./tomatoI18n";
 import { lastVerifyResult, verifyKeyTomato } from "./libs/user";
 import { debugLog, isDevPort } from "./libs/logUtils";
-import { WordBox, arrowHeadLength, arrowHeadPath, blockWirePath, clampStubX, getEdgePoint, shiftRect, stubAvoidShift, stubDir, stubEdgeShift, stubPos, toolbarAvoidShift, toolbarPos, toContentRect, wireViewState, wordWireGeometry } from "./libs/mindWireGeom";
+import { SegmentEnd, WordBox, arrowHeadLength, arrowHeadPath, blockWirePath, clampStubX, getEdgePoint, segmentLanes, shiftRect, stubAvoidShift, stubDir, stubEdgeShift, stubPos, toolbarAvoidShift, toolbarPos, toContentRect, wireViewState, wordWireGeometry } from "./libs/mindWireGeom";
 import { ARROWS_ATTR, DeletedWires, RELATIONS_ATTR, RELATION_COLOR, RelationKey, WORD_WIRE_HREF_PREFIX, WordWireItem, absentWireIds, arrowEndIndex, deletedWireIds, forgetDeletedWires, groupWordWires, makeWireId, mergeTipKeepHotkey, noteDeletedWires, orphanAttrPatch, parseArrows, parseRelations, presentWireIds, relationColor, toggleWireArrow, wireFragmentsJoined, wireIdFromHref, wirePresenceSql, wiresMissingFrom, wordClip, wordWireTip } from "./libs/mindWireData";
 import { ADD_WHERES, AddSpot, AddWhere, CHAINS_ATTR, NODE_HREF_PREFIX, ChainModel, ChainNode, ChainRecord, NodeDeparture, appendChainNode, buildChainModels, chainNodesMissing, chainSegments, chainsWithNode, checkChainEnd, cleanupChains, dropLegacyEntries, groupNodeMarks, halfUpgradedLegacy, judgeLegacySelection, judgeSelection, legacyOnlyEndInDoc, legacySinglePlace, legacyUpgradePlan, linkFragmentsJoined, makeNodeId, missingChainNodes, newChain, nodeFragmentsJoined, nodeIdFromHref, nodePresenceSql, nodesMissingFrom, parseChains, placeChainNode, reattachChainNodes, removeChain, resumableLegacyWires, reviveChainForNode, setChainRelation, toggleChainArrow } from "./libs/mindWireChain";
 import MindWirePending from "./MindWirePending.svelte";
@@ -238,6 +238,22 @@ async function writeChainsAttr(rootId: string, value: string): Promise<boolean> 
     return (await siyuan.setBlockAttrs(rootId, { [CHAINS_ATTR]: value } as AttrType)) !== undefined;
 }
 
+/** 「读了接着写回去」的地方读文档根属性，一律走这里（画线、读回核对那些只读的不用）。读失败、读成空表都回 null。
+ *  内核在文档没加载出来的时候回的是「成功、属性表是空的」（kernel/sql/block.go 的 GetBlockAttrs：树没读到就回
+ *  空表；真机没碰到过）。照着它算写回值，文档里原有的线就全没了。文档根的属性表不可能是真的空的——内核每次落盘
+ *  都给根节点写 id、type、title、updated（2026-11-29 在测试实例上读六篇文档核过）——所以「一个键都没有」就是没读到。
+ *  不拿页面上的节点标记当旁证：不属于任何线的孤儿标记很常见（从别的文档粘来一段带标记的话、长文档里删线时
+ *  没加载出来的词、连线写失败后按 Esc），拿它当证据会把真没有线的文档永远堵死 */
+async function readChainsAttrs(rootId: string): Promise<AttrType | null> {
+    const attr = await siyuan.getBlockAttrsOrNull(rootId);
+    if (!attr) return null;
+    if (!Object.keys(attr).length) {
+        dlog(`chains attrs empty table root=${rootId}, not writing`);
+        return null;
+    }
+    return attr;
+}
+
 /** 小条改色、箭头开关——新记法的线（「四、怎么画」第 6 条；「三、旧线怎么兼容」第 2 条：这两样不升级，新线写新属性、
  *  旧线写旧属性）：读属性 → 只改这一条 → 写回（排队，见 withChains）。patch 回 null＝没什么可写（线记录已经不在了、
  *  值不认识）。收尾同 setRelation：小条收掉、重画刷新线色 */
@@ -405,8 +421,30 @@ async function drawWireLayer(protyle: IProtyle, wl: WireLayer, skipChainCleanup 
             }
             const pass: DrawPass = {
                 protyle, degraded, relations, painted: new Set(), forks: new Map(), endpoints: new Set(), inner: new Set(),
-                dotEdge: new Map(), arrowEdges: new Map(), dots: [],
+                dotEdge: new Map(), arrowEdges: new Map(), dots: [], anchors: new Map(), lanes: new Map(),
             };
+            // 分道（流动兔 2026-11-29：几条线从同一个词出来，原先线头都在词的中心，到相近的两个词就大段重合成一条）：
+            // 先把这一回要画的线各节点的位置都定下、交 给 segmentLanes，算出各对节点之间那一段两头各走第几道；
+            // 位置记在 pass 里，下面画的时候不再量一遍
+            const segments: { wire: string; from: SegmentEnd; to: SegmentEnd }[] = [];
+            /** 线头所在的词片各编一个号：同一个节点号被切成几片、两条线各用一片时，线头本来就在不同的片上，不算共用 */
+            const spots = new Map<Element, number>();
+            const endOf = (a: NodeAnchor): SegmentEnd => {
+                const pos = a.node.pos!;
+                let group = spots.get(pos);
+                if (group === undefined) spots.set(pos, group = spots.size);
+                return { id: a.node.nodeId, box: a.box, group };
+            };
+            for (const m of models) {
+                const anchors = m.nodes.map((node) => anchorOf(node, origin));
+                pass.anchors.set(m, anchors);
+                for (const seg of chainSegments(m.nodes)) {
+                    const from = anchors[seg.i];
+                    const to = anchors[seg.j];
+                    if (from && to) segments.push({ wire: m.wireId, from: endOf(from), to: endOf(to) });
+                }
+            }
+            pass.lanes = segmentLanes(segments);
             for (const m of models) {
                 nw += drawChain(wl, origin, m, pass, middles.get(m.wireId) ?? []);
             }
@@ -417,10 +455,21 @@ async function drawWireLayer(protyle: IProtyle, wl: WireLayer, skipChainCleanup 
             // （同行、V 形、Λ 形）时补上去就叠在箭头三角形上。
             // 倒着插：每颗都插在自己那段线的紧后面，后插的会把先插的往后挤——倒着走完，次序才和登记时一样
             // （同一条线两头都补圆点：先第一头、后第二头，和改动前一样）
+            // 同一个词片上同一个位置只补一颗：一条线穿过被别的线共用的词，它进、出这个词的两个线头都在正中
+            const dotted = new Map<HTMLElement, Set<string>>();
             for (let k = pass.dots.length - 1; k >= 0; k--) {
                 const d = pass.dots[k];
-                if (pass.arrowEdges.get(d.span)?.has(d.edge)) continue;
-                if (d.multiline || pass.dotEdge.get(d.span) !== d.edge || d.span.classList.contains(ARROW_CLASS)) {
+                // 箭头脚下不留圆点：同一个词片上、同一缘、线头离箭头不到 6px 的那一头跳过。分道以后别的线头已经让开了，
+                // 只比缘会把它们一起跳过（改成比位置）
+                if (pass.arrowEdges.get(d.span)?.some((a) => a.edge === d.edge && Math.abs(a.x - d.cx) < 6)) continue;
+                const spot = `${d.edge}|${d.cx}`;
+                let seen = dotted.get(d.span);
+                if (!seen) dotted.set(d.span, seen = new Set());
+                if (seen.has(spot)) continue;
+                // 这个词片的 CSS 圆点被分道藏了（线头排开时给它加了 nodot 类）→ 由 svg 画在线头上，不管带不带箭头类；
+                // 不分道的照旧看：折行的词、出线缘和 CSS 点那一缘对不上的，才补
+                if (d.multiline || d.span.classList.contains("tomato-mind-wire-nodot") || pass.dotEdge.get(d.span) !== d.edge || d.span.classList.contains(ARROW_CLASS)) {
+                    seen.add(spot);
                     d.path.parentNode!.insertBefore(svgDot(d), d.path.nextSibling);
                 }
             }
@@ -479,56 +528,78 @@ async function drawWireLayer(protyle: IProtyle, wl: WireLayer, skipChainCleanup 
             // 正在升级的线、重画认出「做到一半」等着接着做的线、旧属性里还留着线号的线（升级没收尾）不碰。
             // 清完写回属性、重画，两头的线接上
             if (!skipChainCleanup) {
-                /** 这回不碰的线：正在升级的、重画认出「做到一半」还等着接着做的（halfDone）。后者记录里有页面上找不到的
-                 *  节点是正常的——那一头的旧链接还没换成节点标记；旧属性里有它条目的靠条目也认得出，没有条目的
-                 *  （没改过色的旧线）只靠这里。不然清理抢在接着做前面，把记录删掉或截短，线当场断掉一头。
-                 *  算的那一刻的（等内核回话期间可能有别的升级开跑或者做完） */
-                const skipNow = () => new Set<string>([...upgradingWires, ...halfDone]);
+                /** 问过内核才知道升级没收尾的旧线（见下面 cleanup）：这回也不碰 */
+                let unfinished: string[] = [];
+                /** 这回不碰的线：正在升级的、重画认出「做到一半」还等着接着做的（halfDone）、问过内核才知道没收尾的
+                 *  （unfinished）。后两种记录里有页面上找不到的节点是正常的——那一头的旧链接还没换成节点标记；旧属性里
+                 *  有它条目的靠条目也认得出，没有条目的（没改过色的旧线）只靠这两处。不然清理抢在接着做前面，把记录
+                 *  删掉或截短，线当场断掉一头。算的那一刻的（等内核回话期间可能有别的升级开跑或者做完） */
+                const skipNow = () => new Set<string>([...upgradingWires, ...halfDone, ...unfinished]);
                 const missing = missingChainNodes({
                     chainsAttr: attr?.[CHAINS_ATTR],
                     seen: nodesSeen,
                     legacy: { relations: attr?.[RELATIONS_ATTR], arrows: attr?.[ARROWS_ATTR] },
                     skip: skipNow(),
                 });
-                if (missing.length) {
-                    const goneNodes = await nodesGoneFromDoc(rootID, missing);
-                    if (wl.gen != gen) return;
-                    if (goneNodes?.size) {
-                        const patch = await withChains(rootID, async () => {
-                            // 等内核回话期间属性可能被改过（点了删除、别的编辑器连了线）：按最新的属性算
-                            const fresh = await siyuan.getBlockAttrs(rootID);
-                            if (wl.gen != gen) return null;
-                            const p = cleanupChains({
-                                chainsAttr: fresh?.[CHAINS_ATTR],
-                                seen: nodesSeen,
-                                legacy: { relations: fresh?.[RELATIONS_ATTR], arrows: fresh?.[ARROWS_ATTR] },
-                                goneFromDoc: goneNodes,
-                                skip: skipNow(),
-                            });
-                            if (!p) return null;
-                            // 清掉的节点离开之前那条线的记录记下来（见 leftChains）：词挪回了页面上，照它接回原来的位置
-                            const before = parseChains(fresh?.[CHAINS_ATTR]);
-                            try {
-                                if ((await siyuan.setBlockAttrs(rootID, { [CHAINS_ATTR]: p.chains } as AttrType)) === undefined) return null;
-                                for (const r of p.removed) {
-                                    if (before[r.wireId]) noteDeparted(rootID, r.wireId, before[r.wireId]);
-                                }
-                                return p;
-                            } catch (err) {
-                                dlog(`chain cleanup error ${err}`);
-                                return null;
+                /** 两级确认（「六」第 2 条）：缺的节点确实没了、又不属于升级没收尾的线才清掉。回要写回的；没确认成、
+                 *  没什么可删 → null */
+                const cleanup = async (): Promise<ReturnType<typeof cleanupChains>> => {
+                    const goneInIndex = await missingInIndex(rootID, missing, nodePresenceSql);
+                    if (wl.gen != gen || !goneInIndex?.size) return null;
+                    const content = await docContent(rootID);
+                    if (wl.gen != gen || content === null) return null;
+                    // 两级都过了才算没了：索引说没了（goneInIndex）、正文里也找不到
+                    const goneNodes = new Set(nodesMissingFrom(content, [...goneInIndex]));
+                    if (!goneNodes.size) return null;
+                    // 缺的节点确实没了，还要分清它所在的线是不是「升级没收尾」的旧线：没改过色的旧线旧属性里没有条目，
+                    // 还挂着旧链接的那一头又在没加载出来的块里（页面上认不出「做到一半」），记录里缺的这个节点看着就是
+                    // 「词没了」——按节点标记去问内核必然问不到。按线号再问一句：文档里还有这个线号的旧链接，这条线就
+                    // 不碰，等那一头上页面了再接着做。页面上看得到它旧链接的不问（撤销换标记、做到一半都看得到），
+                    // 那些交给上面的认法（halfDone、isUpgraded）。问不成也一条都不删（和两级确认一个规矩）。
+                    // 只对记录里最多两个节点的线问：旧线升出来的记录只有两端两个节点，三个以上的不可能是「升级到一半」
+                    // （升到一半画不出段、没有小条，加不了词），不用豁免——不然线里的词真删了、文档里别处又留着同线号的
+                    // 旧副本（撤销换标记撤回来的、没摘掉的副本）时，死节点永远不清、每回重画都再问一遍内核
+                    const wires = [...new Set(Object.entries(parseChains(attr?.[CHAINS_ATTR]))
+                        .filter(([w, rec]) => rec.nodes.length <= 2 && !seen.has(w) && rec.nodes.some((n) => goneNodes.has(n))).map(([w]) => w))];
+                    const legacyInIndex = await missingInIndex(rootID, wires, wirePresenceSql);
+                    if (wl.gen != gen || !legacyInIndex) return null;
+                    unfinished = wires.filter((w) => !wiresMissingFrom(content, wires).includes(w));
+                    if (unfinished.length) dlog(`chain cleanup root=${rootID} upgrade not finished: ${unfinished.join(",")}`);
+                    return withChains(rootID, async () => {
+                        // 等内核回话期间属性可能被改过（点了删除、别的编辑器连了线）：按最新的属性算
+                        const fresh = await siyuan.getBlockAttrs(rootID);
+                        if (wl.gen != gen) return null;
+                        const p = cleanupChains({
+                            chainsAttr: fresh?.[CHAINS_ATTR],
+                            seen: nodesSeen,
+                            legacy: { relations: fresh?.[RELATIONS_ATTR], arrows: fresh?.[ARROWS_ATTR] },
+                            goneFromDoc: goneNodes,
+                            skip: skipNow(),
+                        });
+                        if (!p) return null;
+                        // 清掉的节点离开之前那条线的记录记下来（见 leftChains）：词挪回了页面上，照它接回原来的位置
+                        const before = parseChains(fresh?.[CHAINS_ATTR]);
+                        try {
+                            if ((await siyuan.setBlockAttrs(rootID, { [CHAINS_ATTR]: p.chains } as AttrType)) === undefined) return null;
+                            for (const r of p.removed) {
+                                if (before[r.wireId]) noteDeparted(rootID, r.wireId, before[r.wireId]);
                             }
-                        }).catch((err) => {
+                            return p;
+                        } catch (err) {
                             dlog(`chain cleanup error ${err}`);
                             return null;
-                        });
-                        if (wl.gen != gen) return;
-                        if (patch) {
-                            dlog(`chain cleanup root=${rootID} removed=${patch.removed.map((r) => `${r.wireId}:[${r.nodeIds.join(",")}]`).join(" ")}`);
-                            redrawWire(protyle, true);
-                            return;
                         }
-                    }
+                    }).catch((err) => {
+                        dlog(`chain cleanup error ${err}`);
+                        return null;
+                    });
+                };
+                const patch = missing.length ? await cleanup() : null;
+                if (wl.gen != gen) return;
+                if (patch) {
+                    dlog(`chain cleanup root=${rootID} removed=${patch.removed.map((r) => `${r.wireId}:[${r.nodeIds.join(",")}]`).join(" ")}`);
+                    redrawWire(protyle, true);
+                    return;
                 }
             }
             // 离开线的节点回到页面上了：接回原来的位置（见 leftChains）。清理之后紧跟着的那回重画（skipChainCleanup）
@@ -598,7 +669,7 @@ async function reattachDeparted(
     if (!back.size) return false;
     const fgen = flowGen;
     const result = await withChains(rootID, async () => {
-        const fresh = await siyuan.getBlockAttrsOrNull(rootID);
+        const fresh = await readChainsAttrs(rootID);
         if (fgen !== flowGen || wl.gen != gen || !fresh) return null;
         let attr = fresh[CHAINS_ATTR];
         const done: string[] = [];
@@ -632,10 +703,9 @@ async function reattachDeparted(
 type PresenceSql = (rootId: string, ids: string[]) => string;
 type MissingCheck = (content: string | null | undefined, ids: string[]) => string[];
 
-/** 内核两级确认：候选线号／节点号里，哪些的标记真的已经不在这篇文档里。返回「没了的」集合——只含传进来
- *  的号；没确认成（接口失败、返回异常、索引里没有这篇文档、正文没读到）→ null，调用方一条都不删 */
-async function marksGoneFromDoc(rootID: string, ids: string[], sqlOf: PresenceSql, missingIn: MissingCheck): Promise<Set<string> | null> {
-    // 第一级：问索引（便宜，每次重画都问得起）。标记在 blocks.markdown 里是原样的；号多时分批
+/** 第一级：问索引（便宜，每次重画都问得起）。标记在 blocks.markdown 里是原样的；号多时分批。回「索引里没有的号」；
+ *  没答上来（接口失败、返回异常、索引里没有这篇文档——这时「查不到」说明不了线没了）→ null */
+async function missingInIndex(rootID: string, ids: string[], sqlOf: PresenceSql): Promise<Set<string> | null> {
     const missing = new Set<string>();
     for (let i = 0; i < ids.length; i += PRESENCE_CHUNK) {
         const chunk = ids.slice(i, i + PRESENCE_CHUNK);
@@ -650,16 +720,28 @@ async function marksGoneFromDoc(rootID: string, ids: string[], sqlOf: PresenceSq
             return null;
         }
     }
-    if (!missing.size) return missing;
-    // 第二级：索引说没了的，读文档正文复核。索引是异步队列、会滞后（同步刚合并进来的新线、刚连好
-    // 的线都可能还查不到）；正文是事务当时落盘的
+    return missing;
+}
+
+/** 第二级的正文：读文档正文（exportMdContent）。索引是异步队列、会滞后（同步刚合并进来的新线、刚连好的线都可能
+ *  还查不到）；正文是事务当时落盘的。没读到（接口失败）→ null；读到了但没有 content → undefined */
+async function docContent(rootID: string): Promise<string | null | undefined> {
     try {
         const exported = await siyuan.call("/api/export/exportMdContent", { id: rootID }) as { content?: string } | null | undefined;
-        return new Set(missingIn(exported?.content, [...missing]));
+        return exported?.content;
     } catch (err) {
         dlog(`orphan content check error ${err}`);
         return null;
     }
+}
+
+/** 内核两级确认：候选线号／节点号里，哪些的标记真的已经不在这篇文档里。返回「没了的」集合——只含传进来
+ *  的号；没确认成（接口失败、返回异常、索引里没有这篇文档、正文没读到）→ null，调用方一条都不删 */
+async function marksGoneFromDoc(rootID: string, ids: string[], sqlOf: PresenceSql, missingIn: MissingCheck): Promise<Set<string> | null> {
+    const missing = await missingInIndex(rootID, ids, sqlOf);
+    if (!missing?.size) return missing;
+    const content = await docContent(rootID);
+    return content === null ? null : new Set(missingIn(content, [...missing]));
 }
 
 /** 旧线的孤儿清理（按线号查 [词](#tomato-mindwire-线号)） */
@@ -792,10 +874,14 @@ interface DrawPass {
     inner: Set<HTMLElement>;
     /** 每个当过端点的词，它的 CSS 圆点落在哪一缘：一个词只挂得下一个 CSS 圆点，第一次当端点时定下 */
     dotEdge: Map<HTMLElement, "bottom" | "top">;
-    /** 每个带着箭头的词，箭头落在它的哪几缘：这些缘上不再补 svg 圆点（箭头脚下不能剩圆点） */
-    arrowEdges: Map<HTMLElement, Set<"bottom" | "top">>;
+    /** 每个带着箭头的词片，箭头落在它的哪一缘、哪个位置：同一缘同一位置的线头不再补 svg 圆点（箭头脚下不能剩圆点） */
+    arrowEdges: Map<HTMLElement, { edge: "bottom" | "top"; x: number }[]>;
     /** 每一段两头待定的 svg 圆点：等所有线画完再定哪几头要补（见 drawWireLayer 收尾） */
     dots: SegDot[];
+    /** 这回画的每条线各节点的位置（分道预处理时量的，画的时候不再量） */
+    anchors: Map<ChainModel<HTMLElement>, (NodeAnchor | null)[]>;
+    /** 分道：每条线在各节点上走第几道（见 mindWireGeom 的 segmentLanes） */
+    lanes: Map<string, Map<string, number>>;
 }
 
 /** 一段线的一头可能要补的 svg 圆点 */
@@ -842,7 +928,8 @@ function anchorOf(node: ChainNode<HTMLElement>, origin: { left: number; top: num
 function drawChain(
     wl: WireLayer, origin: { left: number; top: number }, chain: ChainModel<HTMLElement>, pass: DrawPass, middles: HTMLElement[] = [],
 ): number {
-    const anchors = chain.nodes.map((node) => anchorOf(node, origin));
+    // 节点位置：分道预处理时量好的（pass.anchors），不再量一遍
+    const anchors = pass.anchors.get(chain) ?? chain.nodes.map((node) => anchorOf(node, origin));
     const drawn = anchors.filter((a): a is NodeAnchor => !!a);
     if (drawn.length < 2) return 0;
     // 小条上色点的按下态：旧线按旧属性里的原值比（手改成不认识的值时没有哪个色点算选中，和改动前一样）；
@@ -876,7 +963,9 @@ function drawChain(
         const pair = [from.node.nodeId, to.node.nodeId].sort().join("|");
         const spread = pass.forks.get(pair) ?? 0;
         pass.forks.set(pair, spread + 1);
-        drawWordOne(wl, group, chain, relation, seg.i, from, to, color, pass, arrowAt, spread, hot);
+        // 这一段两头各走第几道（分道）：这个词上还挂着别的线才排开，否则是 0
+        const byNode = pass.lanes.get(chain.wireId);
+        drawWordOne(wl, group, chain, relation, seg.i, from, to, color, pass, arrowAt, spread, [byNode?.get(from.node.nodeId) ?? 0, byNode?.get(to.node.nodeId) ?? 0], hot);
         count++;
     }
     group.setAttribute("data-segs", count.toString());
@@ -913,12 +1002,13 @@ function drawChain(
  *  三角形（尖=端点+长度×heads）、不画圆点——不画圆点分两步，缺一不可：一律给那端的 span 加类藏 CSS ::after
  *  点（线跨行而词没折行时圆点全靠它）；词折行时圆点改由 svg circle 画，这里按端跳过。降级档藏圆点但照画
  *  箭头（箭头表示方向）。
- *  spread＝同一对节点上这是第几条线（岔开）。index＝这一段靠前那一头在线记录里是第几个节点（段号）；
+ *  spread＝同一对节点上这是第几条线（岔开）。lanes＝这一段两头各走第几道（分道：这个节点上还挂着别的去向的线
+ *  才排开，见 mindWireGeom 的 LANE_X）。index＝这一段靠前那一头在线记录里是第几个节点（段号）；
  *  relation＝小条色点按下态比的那个值（见 drawChain）；hot＝整条线的悬停态（这一段并进去，见 setChainHot） */
 function drawWordOne(
     wl: WireLayer, group: Element, chain: ChainModel<HTMLElement>, relation: string | undefined, index: number,
     from: NodeAnchor, to: NodeAnchor, color: string, pass: DrawPass, arrowAt: 0 | 1 | null, spread: number,
-    hot: ChainHot,
+    lanes: readonly [number, number], hot: ChainHot,
 ) {
     const s1 = from.node.pos!;
     const s2 = to.node.pos!;
@@ -931,12 +1021,16 @@ function drawWordOne(
     s2.classList.toggle("tomato-mind-wire-ml", to.multiline);
     s1.classList.toggle("tomato-mind-wire-nodot", degraded);
     s2.classList.toggle("tomato-mind-wire-nodot", degraded);
+    // 分道排开的线头不在词的正中：CSS 圆点（挂在词的正中）藏掉，改由 svg 画在线头上（下面的 dots）。同一个词片被
+    // 好几条线经过、只要有一条排开了，CSS 点就藏掉——走第 0 道的那条线头也在中心，同样由 svg 补（见收尾）
+    if (lanes[0] !== 0) s1.classList.add("tomato-mind-wire-nodot");
+    if (lanes[1] !== 0) s2.classList.add("tomato-mind-wire-nodot");
     if (arrowAt != null) (arrowAt === 0 ? s1 : s2).classList.add(ARROW_CLASS);
 
     // □3 方向感知锚点（spec §12）：跨行时对端在上→本端顶缘出线，几何（缘/端点/圆点）全在
-    // wordWireGeometry 内一次判定；top 类名给 CSS ::after 圆点翻字顶（svg 路走 ends.dotY）。
+    // wordWireGeometry 内一次判定；top 类名给 CSS ::after 圆点翻字顶（svg 路径走 ends.dotY）。
     // 一个词只挂得下一个 CSS 圆点：第一次当端点时定下落在哪一缘，之后再当端点、出线缘不一样的由 svg 补画
-    const geo = wordWireGeometry(a1, a2, from.gapAbove, to.gapAbove, spread);
+    const geo = wordWireGeometry(a1, a2, from.gapAbove, to.gapAbove, spread, lanes);
     for (const [s, end] of [[s1, geo.ends[0]], [s2, geo.ends[1]]] as const) {
         if (!pass.dotEdge.has(s)) pass.dotEdge.set(s, end.edge);
         s.classList.toggle("tomato-mind-wire-top", pass.dotEdge.get(s) === "top");
@@ -958,10 +1052,11 @@ function drawWordOne(
 
     // 圆点（dotY 按 缘：底缘=字底+4.5 / 顶缘=(top−eTop)+3.5，spec §12.3）：两头先记下、等所有线画完再定
     // 哪几头要 svg 补画（drawWireLayer 收尾）；降级档藏圆点时同跳过（线端点本身即视觉锚，spec §4.1.5）；
-    // 箭头端不登记，同一个词在别的段里从箭头那一缘出线的头，收尾时也跳过（箭头脚下不能剩圆点）
+    // 箭头端不登记，同一个词在别的段里从箭头那一缘出线、又挨着箭头的线头，收尾时也跳过（箭头脚下不能剩圆点）
+    // cx＝线头的 x（不分道就是词中心；分道排开后圆点跟着线头走）
     const ends = [
-        { cx: a1.cx, end: geo.ends[0], ml: from.multiline },
-        { cx: a2.cx, end: geo.ends[1], ml: to.multiline },
+        { cx: geo.ends[0].x, end: geo.ends[0], ml: from.multiline },
+        { cx: geo.ends[1].x, end: geo.ends[1], ml: to.multiline },
     ];
     if (!degraded) {
         for (const [i, { cx, end, ml }] of ends.entries()) {
@@ -969,8 +1064,8 @@ function drawWordOne(
             pass.dots.push({ span: i === 0 ? s1 : s2, edge: end.edge, multiline: ml, cx, dotY: end.dotY, color, path });
         }
     }
-    // 箭头：底边中点落在线端点，尖=端点+长度×head；长度按出线距（端点到字缘：底缘恒 8，
-    // 顶缘 4~8）取——顶缘出线距被压小时箭头跟着缩短，不压进字里。隔离描边同圆点；
+    // 箭头：底边中点落在线端点，尖=端点+长度×head；长度按出线距（端点到字缘：底缘恒 11，
+    // 顶缘 6~11）取——顶缘出线距被压小时箭头跟着缩短，不压进字里。隔离描边同圆点；
     // 尖角处收圆头（miter 会把尖再顶出 ~0.8px，顶缘压缩档就压进字里了）。
     // 降级档照画：箭头表示方向，不是装饰
     if (arrowAt != null) {
@@ -979,9 +1074,9 @@ function drawWordOne(
         const offset = end.edge === "top" ? box.top - end.y : end.y - box.bottom;
         // 记下箭头落在这个词的哪一缘：收尾补 svg 圆点时这一缘跳过（同一个词在相邻那段里也可能从这一缘出线）
         const arrowSpan = arrowAt === 0 ? s1 : s2;
-        const arrowEdges = pass.arrowEdges.get(arrowSpan) ?? new Set<"bottom" | "top">();
-        arrowEdges.add(end.edge);
-        pass.arrowEdges.set(arrowSpan, arrowEdges);
+        const arrows = pass.arrowEdges.get(arrowSpan) ?? [];
+        arrows.push({ edge: end.edge, x: cx });
+        pass.arrowEdges.set(arrowSpan, arrows);
         const head = document.createElementNS(SVG_NS, "path");
         head.setAttribute("class", ARROWHEAD_CLASS);
         head.setAttribute("d", arrowHeadPath({ x: cx, y: end.y }, geo.heads[arrowAt], arrowHeadLength(offset)).d);
@@ -1073,11 +1168,27 @@ function removeWireToolbar() {
     wireToolbar = null;
 }
 
-/** 关系写入（spec §3.2/D12）：只动文档根属性不碰标记 DOM，写后重画刷新两端 accent */
+/** 旧线的改色、箭头开关要整份写回旧属性（读回来改一条、再整份写回去）：读不回来、读成空表都回 null，调用方不写。
+ *  文档根的属性表不可能是真的空的（见 readChainsAttrs），所以空表就是没读到——照空表写回去，别的旧线的关系色、
+ *  箭头设置就全没了 */
+async function readLegacyAttrs(protyle: IProtyle): Promise<AttrType | null> {
+    const attr = await siyuan.getBlockAttrsOrNull(protyle.block.rootID);
+    if (attr && !Object.keys(attr).length) {
+        dlog(`legacy attrs empty table root=${protyle.block.rootID}, not writing`);
+        return null;
+    }
+    return attr;
+}
+
+/** 关系写入（spec §3.2/D12）：只动文档根属性不碰标记 DOM，写后重画刷新两端 accent。属性读不回来就不写、提示再试一次 */
 async function setRelation(protyle: IProtyle, wireId: string, key: RelationKey) {
     try {
-        const attr = await siyuan.getBlockAttrs(protyle.block.rootID);
-        const map = parseRelations(attr?.[RELATIONS_ATTR]);
+        const attr = await readLegacyAttrs(protyle);
+        if (!attr) {
+            siyuan.pushMsg(tomatoI18n.没连上再试一次);
+            return;
+        }
+        const map = parseRelations(attr[RELATIONS_ATTR]);
         map[wireId] = key;
         await siyuan.setBlockAttrs(protyle.block.rootID, { [RELATIONS_ATTR]: JSON.stringify(map) } as AttrType);
     } catch (err) {
@@ -1090,11 +1201,15 @@ async function setRelation(protyle: IProtyle, wireId: string, key: RelationKey) 
 
 /** 箭头开↔关（迷你条「箭头」钮，设计 2026-11-25-mindwire-small-batch-design.md「一、箭头」）：
  *  读属性 → 改这一条 → 写回，只动文档根属性不碰标记 DOM，收尾与 setRelation 相同；
- *  写失败只记日志 */
+ *  写失败只记日志；属性读不回来就不写、提示再试一次 */
 async function toggleArrow(protyle: IProtyle, wireId: string) {
     try {
-        const attr = await siyuan.getBlockAttrs(protyle.block.rootID);
-        const next = toggleWireArrow(attr?.[ARROWS_ATTR], wireId);
+        const attr = await readLegacyAttrs(protyle);
+        if (!attr) {
+            siyuan.pushMsg(tomatoI18n.没连上再试一次);
+            return;
+        }
+        const next = toggleWireArrow(attr[ARROWS_ATTR], wireId);
         await siyuan.setBlockAttrs(protyle.block.rootID, { [ARROWS_ATTR]: next } as AttrType);
         dlog(`arrow toggle ${wireId} ${next}`);
     } catch (err) {
@@ -2003,9 +2118,9 @@ async function runLegacyUpgrade(protyle: IProtyle, wireId: string, want?: number
         for (let step = 0; step < MAX_UPGRADE_STEPS; step++) {
             if (gen !== flowGen) return { kind: "failed" };
             const { frags, nodesOnPage } = scanLegacyWire(protyle, wireId);
-            // 读不回来就不往下走（getBlockAttrsOrNull 回 null）：下面的方案是照着这份属性算「新属性写回什么」的，
-            // 读失败当成「新属性里没有别的线、旧属性里没有条目」，写回去别的线就没了、关系色和箭头也被写成了默认值
-            const attr = await siyuan.getBlockAttrsOrNull(rootID);
+            // 读不回来就不往下走（readChainsAttrs 回 null）：下面的方案是照着这份属性算「新属性写回什么」的，
+            // 读失败、读空了当成「新属性里没有别的线、旧属性里没有条目」，写回去别的线就没了、关系色和箭头也被写成了默认值
+            const attr = await readChainsAttrs(rootID);
             if (gen !== flowGen) return { kind: "failed" };
             if (!attr) return retry("attrs unreadable");
             /** 按一份属性＋现在这个页面拿方案（节点号不撞页面上和属性里已有的） */
@@ -2058,7 +2173,7 @@ async function runLegacyUpgrade(protyle: IProtyle, wireId: string, want?: number
                 // 第 3 步：写新属性（线号、每一端一个新节点号、关系、箭头）。排队做、按最新的属性算——等内核回话期间
                 // 别的编辑器可能连了线
                 const wrote = await withChains(rootID, async () => {
-                    const fresh = await siyuan.getBlockAttrsOrNull(rootID);
+                    const fresh = await readChainsAttrs(rootID);
                     if (gen !== flowGen) return null;
                     // 重读这一下读不回来：不拿着上一眼看到的属性写（同上）
                     if (!fresh) return null;
@@ -2565,12 +2680,12 @@ class MindWire {
 
     /** 第一步的后半：写一条只有一个节点的线记录。节点标记已经写上了，线记录没写成（写入到了传输层就断了）
      *  不碍事：那个标记不画任何东西，重试时直接用上；这次算没连上，提示、小条退场（「六」第 3 条）。
-     *  属性那一下读不回来也一样算没连上、不写：线记录是整份一个 JSON，照着读回来的算写回值，读失败当成
-     *  「这篇文档没有线」写回去，原有的线就全没了。读失败和「没有」分得开靠 getBlockAttrsOrNull（回 null） */
+     *  属性那一下读不回来、或者读成空表（readChainsAttrs 回 null）一样算没连上、
+     *  不写：线记录是整份一个 JSON，照着读回来的算写回值，读失败当成「这篇文档没有线」写回去，原有的线就全没了 */
     private async recordStart(p: ChainPending) {
         const gen = flowGen;
         const ok = await withChains(p.rootId, async () => {
-            const attr = await siyuan.getBlockAttrsOrNull(p.rootId);
+            const attr = await readChainsAttrs(p.rootId);
             if (gen !== flowGen) return true;
             if (!attr) return false;
             const next = newChain(attr[CHAINS_ATTR], p.wireId, p.nodeId);
@@ -2590,7 +2705,7 @@ class MindWire {
     /** 「关联起点」选在一个已经带着节点标记的词上（「五、怎么连」第 2 条）。这个词已经是一条「只有一个
      *  节点的线」的唯一节点（上次点了起点没连完）→ 直接接上那一条，不另起、不再攒新的；不然＝从这个词
      *  引出一条新线，原来的线不动（第 9 条）。是哪一种、这个节点是不是只属于新线（以后取消时要不要摘它的
-     *  标记）都要读过属性才知道，所以这一支先读属性、后挂小条。属性读不回来（getBlockAttrsOrNull 回 null）
+     *  标记）都要读过属性才知道，所以这一支先读属性、后挂小条。属性读不回来（readChainsAttrs 回 null）
      *  就什么都不知道：什么都不换、什么都不摘，提示没连上——当它「不属于任何线」去换起点，Esc 一下就把
      *  别的线还在用的标记摘了。
      *  word＝选的词文本，调用方在读属性、写标记之前取好（旧线升级那一路进来时选区早就失效了） */
@@ -2603,7 +2718,7 @@ class MindWire {
             dlog(`pending start idem ${cur.wireId}`);
             return;
         }
-        const attr = await siyuan.getBlockAttrsOrNull(rootId);
+        const attr = await readChainsAttrs(rootId);
         if (gen !== flowGen) return;
         if (!attr) {
             siyuan.pushMsg(tomatoI18n.没连上再试一次);
@@ -2703,8 +2818,8 @@ class MindWire {
         if (!end.nodeId && !setWordMark(protyle, range, NODE_HREF_PREFIX + nodeId)) return;
         const done = await withChains(p.rootId, async (): Promise<{ kind: "ok"; nodes: string[] } | { kind: "inline" | "failed" }> => {
             // 属性读不回来 → 算没连上（起点和小条保留）：线记录是整份一个 JSON，读失败当成「线没了」照着起点
-            // 重建再写回去，文档里别的线就全没了（getBlockAttrs 回的空对象分不出这两种，用 getBlockAttrsOrNull）
-            const attr = await siyuan.getBlockAttrsOrNull(p.rootId);
+            // 重建再写回去，文档里别的线就全没了（getBlockAttrs 回的空对象分不出「读失败」和「没有」，所以走 readChainsAttrs）
+            const attr = await readChainsAttrs(p.rootId);
             if (gen !== flowGen) return { kind: "failed" };
             if (!attr) return { kind: "failed" };
             const rec = parseChains(attr[CHAINS_ATTR])[p.wireId];
@@ -2989,11 +3104,12 @@ class MindWire {
             this.mindMenu(detail as any);
         });
 
-        // □5 拍板：抑制思源原生链接 tooltip 对导线锚词泄露裸 wireId
-        // （before-show-tooltip 官方钩子置空 message，批注 Annotations.ts 同款配方）
+        // □5 拍板：抑制思源原生链接 tooltip 对导线锚词泄露裸 wireId／节点号
+        // （before-show-tooltip 官方钩子置空 message，批注 Annotations.ts 同款配方）。
+        // 两种连线标记都拦（MARK_SELECTOR）：v5.27.9 这里只认旧线号的前缀，新记法的词悬停会露出 #tomato-mindnode-…
         this.plugin.eventBus.on("before-show-tooltip", (e) => {
             const t = (e as any).detail?.target;
-            if (t?.closest?.(`span[data-type~="a"][data-href^="${WORD_WIRE_HREF_PREFIX}"]`)) {
+            if (t?.closest?.(MARK_SELECTOR)) {
                 (e as any).detail.message = "";
             }
         });
