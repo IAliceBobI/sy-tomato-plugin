@@ -34,6 +34,11 @@ export interface ChainRecord {
     nodes: string[];
     relation: RelationKey;
     arrow: ArrowValue;
+    /** 「升完了」的记号（设计「六、出错怎么办」第 4 条：撤销只撤正文）。这条线是旧线升上来的、六个步骤都做完了才写
+     *  （markChainUpgraded）。带记号的线，同线号的旧链接又回到页面上，只可能是用户按 Ctrl+Z 撤了换标记（或者粘回了
+     *  旧内容）——重画不再当成「升级做到一半」去自动接着做（halfUpgradedLegacy），清理也不截短它（cleanupChains）。
+     *  只认 === true */
+    upgraded?: true;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
@@ -50,7 +55,9 @@ function sanitizeLine(v: unknown): ChainRecord | null {
     const nodes: string[] = [];
     for (const n of v.nodes) if (typeof n === "string" && n && !nodes.includes(n)) nodes.push(n);
     const arrow = typeof v.arrow === "string" && ARROW_VALUES.has(v.arrow) ? v.arrow as ArrowValue : "off-fwd";
-    return { nodes, relation: relationOf(v.relation), arrow };
+    const rec: ChainRecord = { nodes, relation: relationOf(v.relation), arrow };
+    if (v.upgraded === true) rec.upgraded = true;
+    return rec;
 }
 
 /** 新属性 JSON 容错解析（「二、数据」第 6 条）：坏 JSON/不是对象 → 整个当没有线；某一条坏了只丢那一条；
@@ -223,6 +230,30 @@ export function toggleChainArrow(attr: string | null | undefined, wireId: string
     const on = cur === "fwd" || cur === "rev";
     const dir = cur === "rev" || cur === "off-rev" ? "rev" : "fwd";
     raw[wireId] = { ...old, arrow: `${on ? "off-" : ""}${dir}` };
+    return JSON.stringify(raw);
+}
+
+/** 小条「调头」钮：只翻方向（fwd↔rev、off-fwd↔off-rev），开没开不动，词的先后不动（flipWireArrow 同款）。
+ *  值不认识 → 当没有 → 关着逆着读（off-rev）。线不在属性里 / 属性整个坏了 → null */
+export function flipChainArrow(attr: string | null | undefined, wireId: string): string | null {
+    const raw = rawChains(attr);
+    const old = raw && Object.hasOwn(raw, wireId) ? raw[wireId] : undefined;
+    if (!raw || !isRecord(old)) return null;
+    const cur = old.arrow;
+    const on = cur === "fwd" || cur === "rev";
+    const dir = cur === "rev" || cur === "off-rev" ? "rev" : "fwd";
+    raw[wireId] = { ...old, arrow: `${on ? "" : "off-"}${dir === "rev" ? "fwd" : "rev"}` };
+    return JSON.stringify(raw);
+}
+
+/** 升级第 6 步：给这条线记上「升完了」（ChainRecord.upgraded）。只加这一个字段，节点、关系、箭头、不认识的字段都原样
+ *  留着（和上面几个写函数同一口径）。已经记上了、这条线不在属性里 / 记录坏了（nodes 不是数组，不算一条线）、属性整个
+ *  坏了 → null（没什么可写） */
+export function markChainUpgraded(attr: string | null | undefined, wireId: string): string | null {
+    const raw = rawChains(attr);
+    const old = raw && Object.hasOwn(raw, wireId) ? raw[wireId] : undefined;
+    if (!raw || !isRecord(old) || !sanitizeLine(old) || old.upgraded === true) return null;
+    raw[wireId] = { ...old, upgraded: true };
     return JSON.stringify(raw);
 }
 
@@ -827,7 +858,8 @@ export function legacyOnlyEndInDoc(
  *  这个线号的旧链接还在页面上（seen）＋ 新属性里有同线号的记录 ＋ 记录里有页面上找不到的节点（nodesOnPage）。
  *  返回认出来的线号，照属性里的先后；认出来之后接着做还是调 legacyUpgradePlan（没有「正在升级」标记时它给的就是 resume）。
  *  认不出的两种：页面上没有这个线号的旧链接了（那一头可能只是没加载出来，见 legacyUpgradePlan）；
- *  记录里的节点都在页面上、页面上又挂着同线号的旧链接（后粘贴进来的旧内容，按副本处理） */
+ *  记录里的节点都在页面上、页面上又挂着同线号的旧链接（后粘贴进来的旧内容，按副本处理）。
+ *  带「升完了」记号的也不算（「六」第 4 条）：升完之后旧链接又回来，是撤销不是做到一半——自动接着做就是把撤销重做一遍 */
 export function halfUpgradedLegacy(input: {
     chainsAttr: string | null | undefined;
     seen: ReadonlySet<string>;
@@ -835,6 +867,7 @@ export function halfUpgradedLegacy(input: {
 }): string[] {
     const out: string[] = [];
     for (const [wireId, rec] of Object.entries(parseChains(input.chainsAttr))) {
+        if (rec.upgraded === true) continue;
         if (input.seen.has(wireId) && rec.nodes.some((n) => !input.nodesOnPage.has(n))) out.push(wireId);
     }
     return out;
@@ -924,31 +957,75 @@ export interface ChainCleanupInput {
     goneFromDoc?: ReadonlySet<string> | null;
     /** 不碰的线：正在升级的（第 3 步写完、标记还没换，记录里有页面上找不到的节点是正常的） */
     skip?: Iterable<string>;
+    /** 页面上出现过的旧线号。带「升完了」记号、线号又在页面上挂着旧链接的线＝撤销把换标记撤回去了（见 undoneUpgrade）：
+     *  记录里的节点还有在页面上的不碰（撤到一半）；一个都不在的，全都确认没了才整条还原成旧线（cleanupChains）。
+     *  不传＝页面上没有旧链接，行为同以前 */
+    wiresOnPage?: ReadonlySet<string>;
 }
 
 export interface ChainCleanupPatch {
     /** 要写回的新属性值；""＝清空到零（删属性） */
     chains: string;
     /** 清掉的节点，按线 */
-    removed: { wireId: string; nodeIds: string[] }[];
+    removed: { wireId: string; nodeIds: string[]; /** 这条线是撤销到底、整条还原成旧线的 */ restored?: true }[];
+    /** 还原成旧线的那些线：关系色和箭头写回两个旧属性的值（并进原有的条目里）。没有要还原的 → 不带 */
+    legacy?: { relations: string; arrows: string };
 }
 
-/** 清理候选：各条线里页面上没有的节点号，按属性里的先后，几条线共用的只列一次。
- *  skip＝不碰的线（正在升级的、重画时认出「做到一半」的）；旧属性里还有的线号（升级没收尾）也不碰。
- *  没给旧属性 → 不知道哪些线没收尾 → 一个候选都不给 */
-export function missingChainNodes(input: ChainCleanupInput): string[] {
+/** 撤销把这条线升级时换的标记撤回去了（设计「六」第 4 条）：带「升完了」的记号，同线号的旧链接又在页面上。
+ *  升级里换标记走内核的编辑事务、能撤销；写线记录、删旧条目走属性接口、不能撤销——撤完之后旧链接回来了，记录还在、
+ *  旧条目没了。以前清理把它当「线上的词没了」截短记录（撤一步线当场断一头），刷新之后又靠数据认成「做到一半」自动
+ *  接着做（撤销被重做一半，另一头的旧链接当成副本摘掉）。没带记号的（真做到一半的）不算，那种按原规矩拦
+ *  （skip、旧属性里的条目、halfUpgradedLegacy） */
+const undoneUpgrade = (wireId: string, rec: ChainRecord, input: ChainCleanupInput): boolean =>
+    rec.upgraded === true && !!input.wiresOnPage?.has(wireId);
+
+/** 清理要过的线（missingChainNodes / undoneChainNodes 共用的一份判定）：不碰的线跳过——skip 里的、升级没收尾的（旧属性里
+ *  还有它的线号）、撤到一半的（undoneUpgrade、记录里的节点还有在页面上的，整条不动）。每条给线号、清洗后的记录、
+ *  是不是撤到底的候选。没给旧属性 → 不知道哪些线没收尾 → 一条都不过 */
+function cleanupLines(input: ChainCleanupInput): [string, ChainRecord, boolean][] {
     const raw = rawChains(input.chainsAttr);
     if (!raw || !input.legacy) return [];
     const skipSet = new Set([...(input.skip ?? []), ...legacyWireIds(input.legacy)]);
-    const out: string[] = [];
+    const out: [string, ChainRecord, boolean][] = [];
     for (const [wireId, v] of Object.entries(raw)) {
         if (skipSet.has(wireId)) continue;
-        for (const n of sanitizeLine(v)?.nodes ?? []) if (!input.seen.has(n) && !out.includes(n)) out.push(n);
+        const rec = sanitizeLine(v);
+        if (!rec) continue;
+        const undone = undoneUpgrade(wireId, rec, input);
+        if (undone && rec.nodes.some((n) => input.seen.has(n))) continue;
+        out.push([wireId, rec, undone]);
+    }
+    return out;
+}
+
+/** 清理候选：各条线里页面上没有的节点号，按属性里的先后，几条线共用的只列一次。
+ *  skip＝不碰的线（正在升级的、重画时认出「做到一半」的）；旧属性里还有的线号（升级没收尾）也不碰；
+ *  撤到一半的也不碰（见 cleanupLines）。
+ *  没给旧属性 → 不知道哪些线没收尾 → 一个候选都不给 */
+export function missingChainNodes(input: ChainCleanupInput): string[] {
+    const out: string[] = [];
+    for (const [, rec] of cleanupLines(input)) {
+        for (const n of rec.nodes) if (!input.seen.has(n) && !out.includes(n)) out.push(n);
+    }
+    return out;
+}
+
+/** 撤到底的候选（undoneUpgrade、记录里的节点一个都不在页面上）的节点号，按属性里的先后，只列一次。调用方确认它们
+ *  的时候正文说了算、索引只当参考：索引是异步的，撤销之后一两秒才跟上（实例实测到 2.6 秒），等它确认齐了这一回重画
+ *  早过去了 */
+export function undoneChainNodes(input: ChainCleanupInput): string[] {
+    const out: string[] = [];
+    for (const [, rec, undone] of cleanupLines(input)) {
+        if (!undone) continue;
+        for (const n of rec.nodes) if (!out.includes(n)) out.push(n);
     }
     return out;
 }
 
 /** 清理的完整判定：候选里真没了的才从记录里去掉。剩一个节点 → 单节点的线留着；一个不剩 → 整条线删掉。
+ *  撤到底的线（undoneUpgrade、节点一个都不在页面上）不一样：全都确认没了才删整条记录，关系色和箭头写回两个旧属性
+ *  （旧线原样回来）；只确认了一部分（正文里还有这个节点的标记：别处粘着一段带标记的旧内容）不动。
  *  返回要写回的属性；没有要删的 → null。坏 JSON 的属性不参与清理（宁可留脏数据不误清）；没给旧属性、
  *  升级没收尾的线（旧属性里还有它的线号）也不碰。一次重画里每条线只过一遍这里 */
 export function cleanupChains(input: ChainCleanupInput): ChainCleanupPatch | null {
@@ -957,18 +1034,74 @@ export function cleanupChains(input: ChainCleanupInput): ChainCleanupPatch | nul
     if (!raw || !gone?.size || !input.legacy) return null;
     const skip = new Set([...(input.skip ?? []), ...legacyWireIds(input.legacy)]);
     const removed: ChainCleanupPatch["removed"] = [];
+    /** 还原成旧线的线：线号 → 记录里的关系和箭头 */
+    const restored: [string, ChainRecord][] = [];
     for (const wireId of Object.keys(raw)) {
         if (skip.has(wireId)) continue;
         const rec = sanitizeLine(raw[wireId]);
         if (!rec) continue;
         const goneHere = rec.nodes.filter((n) => !input.seen.has(n) && gone.has(n));
         if (!goneHere.length) continue;
+        if (undoneUpgrade(wireId, rec, input)) {
+            if (goneHere.length < rec.nodes.length) continue;
+            delete raw[wireId];
+            restored.push([wireId, rec]);
+            removed.push({ wireId, nodeIds: goneHere, restored: true });
+            continue;
+        }
         const rest = rec.nodes.filter((n) => !goneHere.includes(n));
         if (rest.length) raw[wireId] = { ...(raw[wireId] as object), nodes: rest };
         else delete raw[wireId];
         removed.push({ wireId, nodeIds: goneHere });
     }
-    return removed.length ? { chains: serializeChains(raw), removed } : null;
+    if (!removed.length) return null;
+    const patch: ChainCleanupPatch = { chains: serializeChains(raw), removed };
+    if (restored.length) {
+        // 值不认识的条目也留着（动别的线不替用户删数据，writeArrowValue 同一口径）
+        const relations = parseRelations(input.legacy.relations);
+        const arrows = parseRelations(input.legacy.arrows);
+        for (const [wireId, rec] of restored) {
+            relations[wireId] = rec.relation;
+            arrows[wireId] = rec.arrow;
+        }
+        patch.legacy = { relations: JSON.stringify(relations), arrows: JSON.stringify(arrows) };
+    }
+    return patch;
+}
+
+// ---------------------------------------------------------------------------
+// 「从线上去掉这个词」摘掉标记的节点（按文档分开记，只在内存里；和删除钮的 deletedWires 同一个道理）：重画时的
+// 清理认它时跳过索引那一级、只查正文。索引是异步的（实例实测：摘完标记 2.6 秒才跟上），等它确认这一回重画早过去了，
+// 线要断到用户下一次操作；正文是事务当时落盘的，摘完就有。页面上还有这个节点的标记（粘出来的副本）照旧不算没了。
+// 30 秒后忘掉：撤销把标记恢复回来之后不能再当它没了。
+// ---------------------------------------------------------------------------
+
+/** 文档根 id → 节点号 → 摘的时刻 */
+export type RemovedNodes = Map<string, Map<string, number>>;
+export const REMOVED_NODE_TTL_MS = 30 * 1000;
+
+function pruneRemovedNodes(reg: RemovedNodes, now: number): void {
+    for (const [rootID, m] of reg) {
+        for (const [nodeId, at] of m) {
+            if (now - at > REMOVED_NODE_TTL_MS) m.delete(nodeId);
+        }
+        if (!m.size) reg.delete(rootID);
+    }
+}
+
+/** 记下「这篇文档里这几个节点的标记是插件自己刚摘掉的」 */
+export function noteRemovedNodes(reg: RemovedNodes, rootID: string, nodeIds: string[], now = Date.now()): void {
+    pruneRemovedNodes(reg, now);
+    let m = reg.get(rootID);
+    if (!m) reg.set(rootID, (m = new Map()));
+    nodeIds.forEach((id) => m!.set(id, now));
+}
+
+/** 这篇文档里「插件自己刚摘掉标记、还没过期」的节点号；没有 → undefined。顺手清掉过期的 */
+export function removedNodeIds(reg: RemovedNodes, rootID: string, now = Date.now()): Set<string> | undefined {
+    pruneRemovedNodes(reg, now);
+    const m = reg.get(rootID);
+    return m?.size ? new Set(m.keys()) : undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -982,12 +1115,17 @@ export function cleanupChains(input: ChainCleanupInput): ChainCleanupPatch | nul
 export interface NodeDeparture {
     wireId: string;
     record: ChainRecord;
+    /** 这条线是撤销到底时整条还原成旧线的（cleanupChains 的 restored）：线已经是旧线了，用户又重做——节点标记回来一个，
+     *  就把整条记录照原样重建（见 reattachChainNodes） */
+    restored?: true;
 }
 
 /** 把回到页面上的节点接回它原来的线：departed＝它离开时那条线的记录，back＝这回回到页面上的节点号（几条线的都在，
  *  只接属于这条线的），attr＝现在的新属性。接回的位置按离开前的先后——排在它前面、现在还在线上的最后一个节点之后；
  *  前面的都不在线上了，排在它后面、现在在线上的第一个节点之前；两头都不在了，接到线尾。
  *  这条线的记录已经没了（词全没了的时候清理把它清掉的）→ 照记号里的记录重建，关系色和箭头是原来的。
+ *  撤销到底还原成旧线的（restored）、记录已经没了 → 整条照原样重建，没回来的节点也记回去：那是「撤到一半」的样子，
+ *  点还挂着旧链接的那一头照常接着做。只记回来的那个会成一条单节点的线，那一头就接不回去了（方案把它当副本）。
  *  新属性坏了（坏 JSON / 不是对象）、这条线的记录坏了 → 不碰；要接的没有一个不在线上 → 没什么可写。都是 null。
  *  用户用小条把整条线删了的那种，调用方已经把记号作废，到不了这里 */
 export function reattachChainNodes(
@@ -1000,8 +1138,9 @@ export function reattachChainNodes(
     const raw = attr ? rawChains(attr) : {};
     if (!raw) return null;
     if (!Object.hasOwn(raw, departed.wireId)) {
-        raw[departed.wireId] = { ...departed.record, nodes: returning };
-        return { chains: JSON.stringify(raw), nodes: returning };
+        const nodes = departed.restored ? [...departed.record.nodes] : returning;
+        raw[departed.wireId] = { ...departed.record, nodes };
+        return { chains: JSON.stringify(raw), nodes };
     }
     const old = raw[departed.wireId];
     const cur = sanitizeLine(old)?.nodes;

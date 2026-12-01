@@ -455,9 +455,11 @@ $tomato-wire-mark: '.protyle-wysiwyg span[data-type~="a"][data-href^="#tomato-mi
 // 方钮同删除钮，图标=思源自带 #iconForward；开着时 aria-pressed="true"=按下态
 // （状态栏番茄钟运行档位同款配色）。
 // 「加到线头」「加到线尾」「插进这段中间」三个加词钮（设计 2026-11-27-mindwire-chain-design.md「四、怎么画」第 6 条、
-// 「五、怎么连」第 3 条）和箭头钮是同一副长相：一样大的方钮、12px 图标（#iconLeft / #iconRight / #iconAdd）、
-// 悬停亮主色。它们没有「开着」这一说，不带 aria-pressed，下面那条按下态只落在箭头钮上
+// 「五、怎么连」第 3 条）、箭头钮旁的「调头」钮（#iconRefresh，只在箭头开着时出）和箭头钮是同一副长相：
+// 一样大的方钮、12px 图标（#iconLeft / #iconRight / #iconAdd / #iconRefresh）、悬停亮主色。
+// 它们没有「开着」这一说，不带 aria-pressed，下面那条按下态只落在箭头钮上
 .tomato-mind-wire-arrow-btn,
+.tomato-mind-wire-flip-btn,
 .tomato-mind-wire-add-btn {
   width: 20px;
   height: 20px;

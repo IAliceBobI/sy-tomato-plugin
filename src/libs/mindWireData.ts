@@ -399,6 +399,12 @@ export function toggleWireArrow(attr: string | null | undefined, wireId: string)
     return writeArrowValue(attr, wireId, (on, dir) => `${on ? "off-" : ""}${dir}`);
 }
 
+/** 迷你条「调头」钮：只翻方向（fwd↔rev、off-fwd↔off-rev），开没开不动。没有记录 / 值不认识 → 当关着顺着读 → off-rev
+ *  （调头钮只在箭头开着时才出，这是写函数的最后一道闸） */
+export function flipWireArrow(attr: string | null | undefined, wireId: string): string {
+    return writeArrowValue(attr, wireId, (on, dir) => `${on ? "" : "off-"}${dir === "rev" ? "fwd" : "rev"}`);
+}
+
 /** 箭头画在哪一端：配对给出的两端本来就是文档顺序（groupWordWires），fwd 的箭头在第二端、
  *  rev 在第一端；关着/没有记录 → null（不画） */
 export function arrowEndIndex(value: ArrowValue | undefined): 0 | 1 | null {

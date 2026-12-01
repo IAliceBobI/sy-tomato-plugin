@@ -10883,6 +10883,36 @@ export class TomatoI18n extends TomatoI18nABC {
             default: return "Arrow";
         }
     }
+    /** 词级线的「调头」钮（迷你条「箭头」钮旁，只在箭头开着时出）：只翻箭头方向 */
+    public get 调头() {
+        switch (this.lang) {
+            case "zh_CN": return "调头";
+            case "zh_CHT": return "調頭";
+            case "ja_JP": return "向きを反転";
+            case "en_US":
+            default: return "Flip arrow";
+        }
+    }
+    /** 右键菜单「从线上去掉这个词」：选区落在一个带节点标记的词里才出；点了摘掉这个词的节点标记，线记录由清理去改 */
+    public get 从线上去掉这个词() {
+        switch (this.lang) {
+            case "zh_CN": return "从线上去掉这个词";
+            case "zh_CHT": return "從線上去掉這個詞";
+            case "ja_JP": return "線からこの語を外す";
+            case "en_US":
+            default: return "Remove word from wire";
+        }
+    }
+    /** 「从线上去掉这个词」的确认框正文：这个词同时在好几条线上，几条线会一起少掉它——先说清楚再去掉 */
+    public 这个词同时在几条线上(word: string, n: number): string {
+        switch (this.lang) {
+            case "zh_CN": return `「${word}」同时在 ${n} 条线上，去掉后这几条线都不再有它。`;
+            case "zh_CHT": return `「${word}」同時在 ${n} 條線上，去掉後這幾條線都不再有它。`;
+            case "ja_JP": return `「${word}」は ${n} 本の線に乗っています。外すと、どの線からもなくなります。`;
+            case "en_US":
+            default: return `"${word}" is on ${n} wires. Removing it takes it off all of them.`;
+        }
+    }
 
     // ===== 思维导线设置分区（□5，spec §4.8/§6，现居 ConfVisual.svelte 可视化域） =====
     public get 划词连线() {

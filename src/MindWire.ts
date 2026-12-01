@@ -1,4 +1,4 @@
-import { getAllEditor, IEventBusMap, IMenuItem, IProtyle, Protyle } from "siyuan";
+import { confirm, getAllEditor, IEventBusMap, IMenuItem, IProtyle, Protyle } from "siyuan";
 import { mount, unmount } from "svelte";
 import { mindWireBlockWire, mindWireCheckbox, mindWireColorfull, mindWireDocMenu, mindWireDynamicLine, mindWireEnable, mindWireGlobalMenu, mindWireHoverBar, mindWireLine, mindWireStarRefOnly, mindWireWidth, mindWireWordWire, } from "./libs/stores";
 import { BaseTomatoPlugin } from "./libs/BaseTomatoPlugin";
@@ -13,8 +13,8 @@ import { tomatoI18n } from "./tomatoI18n";
 import { lastVerifyResult, verifyKeyTomato } from "./libs/user";
 import { debugLog, isDevPort } from "./libs/logUtils";
 import { SegmentEnd, WordBox, arrowHeadLength, arrowHeadPath, blockWirePath, clampStubX, getEdgePoint, segmentLanes, shiftRect, stubAvoidShift, stubDir, stubEdgeShift, stubPos, toolbarAvoidShift, toolbarPos, toContentRect, wireViewState, wordWireGeometry } from "./libs/mindWireGeom";
-import { ARROWS_ATTR, DeletedWires, RELATIONS_ATTR, RELATION_COLOR, RelationKey, WORD_WIRE_HREF_PREFIX, WordWireItem, absentWireIds, arrowEndIndex, deletedWireIds, forgetDeletedWires, groupWordWires, makeWireId, mergeTipKeepHotkey, noteDeletedWires, orphanAttrPatch, parseArrows, parseRelations, presentWireIds, relationColor, toggleWireArrow, wireFragmentsJoined, wireIdFromHref, wirePresenceSql, wiresMissingFrom, wordClip, wordWireTip } from "./libs/mindWireData";
-import { ADD_WHERES, AddSpot, AddWhere, CHAINS_ATTR, NODE_HREF_PREFIX, ChainModel, ChainNode, ChainRecord, NodeDeparture, appendChainNode, buildChainModels, chainNodesMissing, chainSegments, chainsWithNode, checkChainEnd, cleanupChains, dropLegacyEntries, groupNodeMarks, halfUpgradedLegacy, judgeLegacySelection, judgeSelection, legacyOnlyEndInDoc, legacySinglePlace, legacyUpgradePlan, linkFragmentsJoined, makeNodeId, missingChainNodes, newChain, nodeFragmentsJoined, nodeIdFromHref, nodePresenceSql, nodesMissingFrom, parseChains, placeChainNode, reattachChainNodes, removeChain, resumableLegacyWires, reviveChainForNode, setChainRelation, toggleChainArrow } from "./libs/mindWireChain";
+import { ARROWS_ATTR, DeletedWires, RELATIONS_ATTR, RELATION_COLOR, RelationKey, WORD_WIRE_HREF_PREFIX, WordWireItem, absentWireIds, arrowEndIndex, deletedWireIds, flipWireArrow, forgetDeletedWires, groupWordWires, makeWireId, mergeTipKeepHotkey, noteDeletedWires, orphanAttrPatch, parseArrows, parseRelations, presentWireIds, relationColor, toggleWireArrow, wireFragmentsJoined, wireIdFromHref, wirePresenceSql, wiresMissingFrom, wordClip, wordWireTip } from "./libs/mindWireData";
+import { ADD_WHERES, AddSpot, AddWhere, CHAINS_ATTR, NODE_HREF_PREFIX, ChainModel, ChainNode, ChainRecord, NodeDeparture, RemovedNodes, appendChainNode, buildChainModels, chainNodesMissing, chainSegments, chainsWithNode, checkChainEnd, cleanupChains, dropLegacyEntries, flipChainArrow, groupNodeMarks, halfUpgradedLegacy, judgeLegacySelection, judgeSelection, legacyOnlyEndInDoc, legacySinglePlace, legacyUpgradePlan, linkFragmentsJoined, makeNodeId, markChainUpgraded, missingChainNodes, newChain, nodeFragmentsJoined, nodeIdFromHref, nodePresenceSql, nodesMissingFrom, noteRemovedNodes, parseChains, placeChainNode, reattachChainNodes, removeChain, removedNodeIds, resumableLegacyWires, reviveChainForNode, setChainRelation, toggleChainArrow, undoneChainNodes } from "./libs/mindWireChain";
 import MindWirePending from "./MindWirePending.svelte";
 
 const dlog = (msg: string) => debugLog("mindwire", msg, "mindwire");
@@ -52,6 +52,8 @@ const ARROWHEAD_CLASS = "tomato-mind-wire-arrowhead";
 const POPOVER_PAD_CLASS = "tomato-mind-wire-popover-pad";
 /** 迷你条「箭头」钮 */
 const ARROW_BTN_CLASS = "tomato-mind-wire-arrow-btn";
+/** 迷你条「调头」钮（箭头钮旁，只在箭头开着时出） */
+const FLIP_BTN_CLASS = "tomato-mind-wire-flip-btn";
 const STUB_CLASS = "tomato-mind-wire-stub";
 /** 残端 chip 隐藏态（双端同屏/双端离屏）：visibility 保布局（挂载期 offsetWidth 可测），滚动期切换不触发重排 */
 const STUB_OFF_CLASS = "tomato-mind-wire-stub--off";
@@ -61,6 +63,10 @@ const CONTENT_ATTR = "tomato-mind-wire-content";
 const ACCENT_VAR = "--tomato-mind-wire-accent";
 /** 两步流菜单项 key（menuManager 隐藏集体系，spec §4.3） */
 const WORD_MENU_KEY = "m.mindwire.wordwire";
+/** 右键菜单「从线上去掉这个词」的 key（同上） */
+const REMOVE_MENU_KEY = "m.mindwire.wordremove";
+/** 「从线上去掉这个词」摘完标记之后，隔多久再补一回重画：索引是异步的，摘完那一回清理多半赶不上 */
+const REMOVE_WORD_REDRAW_MS = 1500;
 /** 划词工具条项名（二期 □1）=命令 langKey：共享 keymap.plugin 节点，键位改一处工具条/快捷键两通道同生效 */
 const WORD_TOOLBAR_NAME = "MindWire word";
 /** 一条线在 svg 里的分组（设计 2026-11-27-mindwire-chain-design.md「四、怎么画」）：线号、是不是旧线、节点列表、
@@ -280,6 +286,9 @@ function scheduleRedraw(protyle: IProtyle, wl: WireLayer) {
 /** 插件自己刚摘掉两端标记的线（删除钮），按文档分开记——为什么按文档分、多久过期见 mindWireData.ts
  *  的 noteDeletedWires。孤儿清理时这些线号不必走「问索引＋正文复核」那两级 */
 const deletedWires: DeletedWires = new Map();
+/** 右键「从线上去掉这个词」刚摘掉标记的节点（按文档分，只在内存里，见 mindWireChain.ts 的 noteRemovedNodes）：
+ *  重画时清理认它们跳过索引那一级 */
+const removedNodes: RemovedNodes = new Map();
 /** 问索引时每批的线号数（一条语句里每个线号一个 LIKE，别一口气塞太多） */
 const PRESENCE_CHUNK = 50;
 
@@ -347,9 +356,11 @@ const upgradingWires = new Set<string>();
 
 /** 这次页面会话里升完的旧线（按文档分，只在内存里）。升完之后同线号的旧链接又回到页面上，只可能是用户按 Ctrl+Z
  *  撤了换标记、或者粘回了旧内容——数据上和「升级做到一半刷新了页面」一模一样，不再当成做到一半去自动接着做：
- *  不然撤销一次就被重做一次，重做又往撤销栈里压一步，用户撤不到更早的操作。撤销栈是编辑器实例自己内存里的
+ *  不然撤销一次就被重做一次，重做又往撤销栈里压一步，用户撤不到更早的操作。
+ *  升完的记号现在也写在线记录里（ChainRecord.upgraded，升级第 6 步；halfUpgradedLegacy 和清理都认它），刷新之后照样管用。
+ *  这里这份只留给这个版本之前升完的线（记录里没带记号的）：同一次会话里认得出它刚升完。撤销栈是编辑器实例自己内存里的
  *  （app/src/protyle/index.ts 构造器里 new Undo()），刷新之后是空的，所以刷新之后靠数据认的那一套（drawWireLayer
- *  里的 halfUpgradedLegacy）照旧，只把这里记着的排除。插件卸载跟着清 */
+ *  里的 halfUpgradedLegacy）对没带记号的照旧，只把这里记着的排除。插件卸载跟着清 */
 const upgradedWires = new Map<string, Set<string>>();
 function noteUpgraded(rootId: string, wireId: string) {
     const done = upgradedWires.get(rootId);
@@ -361,15 +372,17 @@ const isUpgraded = (rootId: string, wireId: string) => upgradedWires.get(rootId)
 /** 离开线的节点留下的记号（按文档、按线分，只在内存里；来龙去脉和接回的算法见 mindWireChain.ts「词挪了一下位置」）：
  *  清理把一个节点从线记录里去掉、写回属性成了，就记下这条线清理前的记录。之后哪回重画发现这个节点的标记回到了页面上、
  *  又不在任何一条线上，就照记号接回原来的位置（drawWireLayer 末尾、reattachDeparted）。用户用小条把这条线删了，
- *  它的记号作废（deleteChain）；插件卸载全清。不落盘：剪切之后刷新了页面再粘贴，接不回来 */
+ *  它的记号作废（deleteChain）；插件卸载全清。不落盘：剪切之后刷新了页面再粘贴，接不回来。
+ *  撤销到底、整条还原成旧线的也留记号，restored＝整条重建（重做一步只回来一个节点标记时，不能只记那一个） */
 const leftChains = new Map<string, Map<string, NodeDeparture[]>>();
 /** 同一条线的记号按离开的先后排着（线上的词接连着离开）：接的时候挨个来 */
-function noteDeparted(rootId: string, wireId: string, record: ChainRecord) {
+function noteDeparted(rootId: string, wireId: string, record: ChainRecord, restored = false) {
     let byWire = leftChains.get(rootId);
     if (!byWire) leftChains.set(rootId, (byWire = new Map()));
     const list = byWire.get(wireId);
-    if (list) list.push({ wireId, record });
-    else byWire.set(wireId, [{ wireId, record }]);
+    const departure: NodeDeparture = restored ? { wireId, record, restored: true } : { wireId, record };
+    if (list) list.push(departure);
+    else byWire.set(wireId, [departure]);
 }
 function forgetDeparted(rootId: string, wireId: string) {
     const byWire = leftChains.get(rootId);
@@ -597,6 +610,9 @@ async function drawWireLayer(protyle: IProtyle, wl: WireLayer, skipChainCleanup 
             // （nodesGoneFromDoc，查的是节点标记），确认不在文档里了才删。确认之前线在那里断开（线模型本来就
             // 这么画），确认不成的一条都不删。一次重画里每条线只过一遍这里：缺几个节点并成一次问、一次写；
             // 正在升级的线、重画认出「做到一半」等着接着做的线、旧属性里还留着线号的线（升级没收尾）不碰。
+            // 撤销（「六」第 4 条：撤销只撤正文）另算——升完之后用户按 Ctrl+Z，两头的节点标记换回旧链接、记录还在：
+            // 带「升完了」记号、线号又在页面上挂着旧链接的线（wiresOnPage）不截短；撤到底（节点全没了、内核确认过）
+            // 的整条还原成旧线，关系色和箭头写回两个旧属性（cleanupChains 的 restored）。
             // 清完写回属性、重画，两头的线接上
             if (!skipChainCleanup && !readOnly) {
                 /** 问过内核才知道升级没收尾的旧线（见下面 cleanup）：这回也不碰 */
@@ -610,17 +626,33 @@ async function drawWireLayer(protyle: IProtyle, wl: WireLayer, skipChainCleanup 
                     chainsAttr: attr?.[CHAINS_ATTR],
                     seen: nodesSeen,
                     legacy: { relations: attr?.[RELATIONS_ATTR], arrows: attr?.[ARROWS_ATTR] },
+                    wiresOnPage: seen,
                     skip: skipNow(),
                 });
                 /** 两级确认（「六」第 2 条）：缺的节点确实没了、又不属于升级没收尾的线才清掉。回要写回的；没确认成、
                  *  没什么可删 → null */
                 const cleanup = async (): Promise<ReturnType<typeof cleanupChains>> => {
                     const goneInIndex = await missingInIndex(rootID, missing, nodePresenceSql);
-                    if (wl.gen != gen || !goneInIndex?.size) return null;
+                    if (wl.gen != gen || !goneInIndex) return null;
+                    // 两样不等索引、正文说了算（索引是异步的，这一回重画多半赶不上）：
+                    //   · 撤到底的候选（撤销把两头的标记都撤回去了）——等索引确认齐了，旧线要等到下一次重画（刷新）才回来
+                    //     （2026-12-01 实例复测）；
+                    //   · 右键「从线上去掉这个词」刚摘掉标记的节点（removedNodes）——实例实测索引 2.6 秒才跟上，线会断到
+                    //     用户下一次操作。
+                    // 普通清理照旧：索引说没了的才去读正文复核
+                    const undone = undoneChainNodes({
+                        chainsAttr: attr?.[CHAINS_ATTR],
+                        seen: nodesSeen,
+                        legacy: { relations: attr?.[RELATIONS_ATTR], arrows: attr?.[ARROWS_ATTR] },
+                        wiresOnPage: seen,
+                        skip: skipNow(),
+                    });
+                    const toCheck = [...new Set([...goneInIndex, ...undone, ...(removedNodeIds(removedNodes, rootID) ?? [])])];
+                    if (!toCheck.length) return null;
                     const content = await docContent(rootID);
                     if (wl.gen != gen || content === null) return null;
-                    // 两级都过了才算没了：索引说没了（goneInIndex）、正文里也找不到
-                    const goneNodes = new Set(nodesMissingFrom(content, [...goneInIndex]));
+                    // 正文里也找不到才算没了（索引说没了的、撤到底的候选、插件自己刚摘掉标记的）
+                    const goneNodes = new Set(nodesMissingFrom(content, toCheck));
                     if (!goneNodes.size) return null;
                     // 缺的节点确实没了，还要分清它所在的线是不是「升级没收尾」的旧线：没改过色的旧线旧属性里没有条目，
                     // 还挂着旧链接的那一头又在没加载出来的块里（页面上认不出「做到一半」），记录里缺的这个节点看着就是
@@ -645,16 +677,24 @@ async function drawWireLayer(protyle: IProtyle, wl: WireLayer, skipChainCleanup 
                             seen: nodesSeen,
                             legacy: { relations: fresh?.[RELATIONS_ATTR], arrows: fresh?.[ARROWS_ATTR] },
                             goneFromDoc: goneNodes,
+                            wiresOnPage: seen,
                             skip: skipNow(),
                         });
                         if (!p) return null;
                         // 清掉的节点离开之前那条线的记录记下来（见 leftChains）：词挪回了页面上，照它接回原来的位置
                         const before = parseChains(fresh?.[CHAINS_ATTR]);
                         try {
-                            if ((await siyuan.setBlockAttrs(rootID, { [CHAINS_ATTR]: p.chains } as AttrType)) === undefined) return null;
-                            for (const r of p.removed) {
-                                if (before[r.wireId]) noteDeparted(rootID, r.wireId, before[r.wireId]);
+                            // 撤销到底还原成旧线的：两个旧属性和线记录并成一次写入
+                            const attrs = { [CHAINS_ATTR]: p.chains } as AttrType;
+                            if (p.legacy) {
+                                attrs[RELATIONS_ATTR] = p.legacy.relations;
+                                attrs[ARROWS_ATTR] = p.legacy.arrows;
                             }
+                            if ((await siyuan.setBlockAttrs(rootID, attrs)) === undefined) return null;
+                            for (const r of p.removed) {
+                                if (before[r.wireId]) noteDeparted(rootID, r.wireId, before[r.wireId], r.restored);
+                            }
+                            if (p.legacy) dlog(`chain cleanup root=${rootID} restored to legacy: ${p.removed.filter((r) => r.restored).map((r) => r.wireId).join(",")}`);
                             return p;
                         } catch (err) {
                             dlog(`chain cleanup error ${err}`);
@@ -1276,21 +1316,24 @@ async function setRelation(protyle: IProtyle, wireId: string, key: RelationKey) 
     }
 }
 
-/** 箭头开↔关（迷你条「箭头」钮，设计 2026-11-25-mindwire-small-batch-design.md「一、箭头」）：
- *  读属性 → 改这一条 → 写回，只动文档根属性不碰标记 DOM，收尾与 setRelation 相同；
+/** 旧线的箭头开关、调头（迷你条「箭头」「调头」钮，设计 2026-11-25-mindwire-small-batch-design.md「一、箭头」）：
+ *  读属性 → 按改法动这一条 → 写回，只动文档根属性不碰标记 DOM，收尾与 setRelation 相同；
+ *  change＝旧线箭头属性的改法（开↔关 toggleWireArrow / 只翻方向 flipWireArrow）。
  *  写失败只记日志；属性读不回来就不写、提示再试一次 */
-async function toggleArrow(protyle: IProtyle, wireId: string) {
+async function patchLegacyArrow(
+    protyle: IProtyle, wireId: string, change: (arrowsAttr: string | null | undefined, wireId: string) => string,
+) {
     try {
         const attr = await readLegacyAttrs(protyle);
         if (!attr) {
             siyuan.pushMsg(tomatoI18n.没连上再试一次);
             return;
         }
-        const next = toggleWireArrow(attr[ARROWS_ATTR], wireId);
+        const next = change(attr[ARROWS_ATTR], wireId);
         await siyuan.setBlockAttrs(protyle.block.rootID, { [ARROWS_ATTR]: next } as AttrType);
-        dlog(`arrow toggle ${wireId} ${next}`);
+        dlog(`arrow patch ${wireId} ${next}`);
     } catch (err) {
-        dlog(`toggleArrow error ${err}`);
+        dlog(`arrow patch error ${err}`);
     } finally {
         removeWireToolbar();
         redrawWire(protyle);
@@ -1431,9 +1474,9 @@ interface SegCtx {
 
 /** 走廊交互挂接：桌面 pointerenter=整条线亮＋提到最上层＋迷你条、leave=还原（迷你条常驻，见 removeWireToolbar
  *  节 dismiss 机制）；触屏无 hover——长按 350ms 唤迷你条；click=点这一段跳到它另一头的词（拖选不触发 click）。
- *  小条（「四」第 6 条）从左到右：改色（六个关系色点，Pro 门禁关着时不显示）、箭头开关、加到线头、加到线尾、
- *  插进这段中间、删除。改色、箭头、删除对两种记法各走各的（旧线不升级）；三个加词钮两种记法的线都出——
- *  旧线的点了先升级再加词（beginAddWord） */
+ *  小条（「四」第 6 条）从左到右：改色（六个关系色点，Pro 门禁关着时不显示）、箭头开关、调头（只在箭头开着时出）、
+ *  加到线头、加到线尾、插进这段中间、删除。改色、箭头、调头、删除对两种记法各走各的（旧线不升级）；三个加词钮
+ *  两种记法的线都出——旧线的点了先升级再加词（beginAddWord） */
 function attachWireInteraction(wl: WireLayer, seg: SegCtx) {
     const { protyle, chain, path, hit, mid, relation, hot } = seg;
     const wireId = chain.wireId;
@@ -1468,15 +1511,27 @@ function attachWireInteraction(wl: WireLayer, seg: SegCtx) {
         }
         // 「箭头」钮（分隔线之后、删除钮之前）：不分免费/Pro——拍板：属于连线的基础表达，
         // Pro 关着时迷你条由纯删除条变成「箭头＋删除」。开着时 aria-pressed="true"
+        const arrowOn = arrowEndIndex(chain.arrow) != null;
         const arrowBtn = document.createElement("button");
         arrowBtn.className = ARROW_BTN_CLASS;
-        arrowBtn.setAttribute("aria-pressed", String(arrowEndIndex(chain.arrow) != null));
+        arrowBtn.setAttribute("aria-pressed", String(arrowOn));
         arrowBtn.title = tomatoI18n.箭头;
         arrowBtn.setAttribute("aria-label", tomatoI18n.箭头);
         arrowBtn.innerHTML = `<svg><use xlink:href="#iconForward"></use></svg>`;
         // 开关拨的是开没开，方向不动；旧线写旧属性，新线只改线记录里的 arrow
-        arrowBtn.addEventListener("click", () => void (chain.legacy ? toggleArrow(protyle, wireId) : patchChain(protyle, (attr) => toggleChainArrow(attr, wireId))));
+        arrowBtn.addEventListener("click", () => void (chain.legacy ? patchLegacyArrow(protyle, wireId, toggleWireArrow) : patchChain(protyle, (attr) => toggleChainArrow(attr, wireId))));
         bar.appendChild(arrowBtn);
+        // 「调头」钮（流动兔 2026-12-01 小件批）：紧跟箭头钮，只在这条线箭头开着时出——关着的线只有一个记下的方向，
+        // 翻不翻看不见。点了只翻方向（顺着 ↔ 逆着），开没开不动、词的先后不动；旧线写旧属性，新线只改线记录里的 arrow
+        if (arrowOn) {
+            const flipBtn = document.createElement("button");
+            flipBtn.className = FLIP_BTN_CLASS;
+            flipBtn.title = tomatoI18n.调头;
+            flipBtn.setAttribute("aria-label", tomatoI18n.调头);
+            flipBtn.innerHTML = `<svg><use xlink:href="#iconRefresh"></use></svg>`;
+            flipBtn.addEventListener("click", () => void (chain.legacy ? patchLegacyArrow(protyle, wireId, flipWireArrow) : patchChain(protyle, (attr) => flipChainArrow(attr, wireId))));
+            bar.appendChild(flipBtn);
+        }
         // 三个加词钮（「五、怎么连」第 3 条）。旧线的线也出（「三」第 1 条）：旧线只有一段，三个钮都出；
         // 点了先把这条旧线升级，再进入加词——见 beginAddWord
         bar.appendChild(sep());
@@ -2160,8 +2215,8 @@ function nodeIdMaker(taken: Iterable<string>): (i: number) => string {
 
 /** 升级一条旧线（设计「三、旧线怎么兼容」第 3～6 条）。六个步骤：先分清有几端（长文档里页面上只看得到一处的，两级确认
  *  说文档里也就这一处才升）→ 判每一端现在能不能写标记 → 记下「正在升级」→ 写新属性 → 逐端把旧链接换成节点标记
- *  （再摘副本的）→ 删旧属性里的两个条目 → 清掉标记、重画。任何一步没做成：停下、提示「升级没完成，再试一次」，
- *  不回滚，「正在升级」的标记留着，用户再点一次接着做。先写新的、后删旧的——中途失败旧线还在。
+ *  （再摘副本的）→ 删旧属性里的两个条目 → 清掉标记、往线记录里写「升完了」的记号、重画。任何一步没做成：停下、提示
+ *  「升级没完成，再试一次」，不回滚，「正在升级」的标记留着，用户再点一次接着做。先写新的、后删旧的——中途失败旧线还在。
  *  want＝调用方选中的是页面上第几个端：方案里它不换成节点标记（它是副本、要摘旧链接）的话就不升级、什么都不写，
  *  回 copy，调用方把那个词当新词 */
 async function runLegacyUpgrade(protyle: IProtyle, wireId: string, want?: number): Promise<LegacyUpgradeResult> {
@@ -2319,9 +2374,12 @@ async function runLegacyUpgrade(protyle: IProtyle, wireId: string, want?: number
                 dlog(`upgrade entries dropped ${wireId}`);
                 continue;
             }
-            // 第 6 步：做完了——清掉「正在升级」的标记，记下「这次页面会话里升完了」（upgradedWires），重画
+            // 第 6 步：做完了——清掉「正在升级」的标记，记下「这次页面会话里升完了」（upgradedWires），往线记录里写「升完了」
+            // 的记号（撤销时靠它：重画不自动重做、清理不截短，见 ChainRecord.upgraded），重画
             upgradingWires.delete(wireId);
             noteUpgraded(rootID, wireId);
+            await markUpgraded(rootID, wireId);
+            if (gen !== flowGen) return { kind: "failed" };
             redrawWire(protyle);
             dlog(`upgrade done ${wireId} nodes=${nodes.join(",")}`);
             return { kind: "done", nodes };
@@ -2330,6 +2388,22 @@ async function runLegacyUpgrade(protyle: IProtyle, wireId: string, want?: number
     } catch (err) {
         dlog(`upgrade error ${err}`);
         return retry(`error ${err}`);
+    }
+}
+
+/** 升级第 6 步的后半：往线记录里写「升完了」的记号（markChainUpgraded）。排队做、按最新的属性算。没写成只记日志、不提示：
+ *  线已经升完了，这个记号只管以后撤销的事；内存里的 upgradedWires 这次会话里照样管用 */
+async function markUpgraded(rootID: string, wireId: string): Promise<void> {
+    const gen = flowGen;
+    try {
+        await withChains(rootID, async () => {
+            const fresh = await siyuan.getBlockAttrs(rootID);
+            if (gen !== flowGen) return;
+            const next = markChainUpgraded(fresh?.[CHAINS_ATTR], wireId);
+            if (next != null && !(await writeChainsAttr(rootID, next))) dlog(`upgrade mark not written ${wireId}`);
+        });
+    } catch (err) {
+        dlog(`upgrade mark error ${err}`);
     }
 }
 
@@ -2665,7 +2739,8 @@ class MindWire {
 
     /** 划词两步流菜单（□3 spec §4.3）：显隐=门禁链+划词选区有效（单块非空）；
      *  无 pending=「关联起点」一项；有 pending=「连到：××」（主意图在前）+
-     *  「关联起点」（替换起点，芯片文案热更新）两项 */
+     *  「关联起点」（替换起点，芯片文案热更新）两项。
+     *  选区整个落在一个带节点标记的词里时，末尾再多一项「从线上去掉这个词」（removeWordFromLines） */
     private wordWireMenu(menu: any) {
         if (!(mindWireCheckbox.get() && mindWireWordWire.get() && mindWireEnable.get())) return;
         const protyle = events.protyle?.protyle;
@@ -2693,6 +2768,46 @@ class MindWire {
                 click: () => this.startWordWire(protyle),
             });
         }
+        // 「从线上去掉这个词」（流动兔 2026-12-01 小件批）：选的字整个落在一个带节点标记的词里才出
+        const marked = judgeSelection(range, collectNodeMarks(protyle.element));
+        if (marked.kind === "reuse") {
+            addIfVisible(menu, REMOVE_MENU_KEY, {
+                label: tomatoI18n.从线上去掉这个词,
+                icon: "iconClose",
+                click: () => void this.removeWordFromLines(protyle, marked.nodeId, wordOf(range)),
+            });
+        }
+    }
+
+    /** 右键菜单「从线上去掉这个词」点了：把这个节点在页面上的标记全摘掉（走内核的编辑事务，字还在；切开成几片的
+     *  一起摘）。线记录不在这里动——重画时清理确认这个节点的标记不在文档里了，就把它从线上去掉，两头的线自己接上
+     *  （「六、出错怎么办」第 1 条）。
+     *  一个词同时在好几条线上的，几条线一起少掉它：先弹内核的确认框说清楚，确认了才摘；只挂着一条线的直接摘
+     *  （这个仓里删整条线都不问）。不属于任何线的孤儿标记也照摘——那个点本来就不该在。摘不动（单元格没右键过）
+     *  removeWordMark 已提示。索引要过几百毫秒才跟上，摘完那一回重画清理多半赶不上——隔一秒多补一回重画，
+     *  别让线断着等用户再点一下 */
+    private async removeWordFromLines(protyle: IProtyle, nodeId: string, word: string) {
+        const gen = flowGen;
+        let lines: string[] = [];
+        try {
+            lines = chainsWithNode((await siyuan.getBlockAttrs(protyle.block.rootID))?.[CHAINS_ATTR], nodeId);
+        } catch (err) {
+            dlog(`remove word lines error ${err}`);
+        }
+        if (gen !== flowGen) return;
+        const remove = () => {
+            if (gen !== flowGen || !removeNodeMarks(protyle, nodeId)) return;
+            dlog(`remove word from lines root=${protyle.block.rootID} node=${nodeId} lines=${lines.join(",")}`);
+            // 记在重画之前，紧跟着的清理就用得上（见 removedNodes）
+            noteRemovedNodes(removedNodes, protyle.block.rootID, [nodeId]);
+            redrawWire(protyle);
+            setTimeout(() => { if (gen === flowGen) redrawWire(protyle); }, REMOVE_WORD_REDRAW_MS);
+        };
+        if (lines.length > 1) {
+            confirm(tomatoI18n.从线上去掉这个词, tomatoI18n.这个词同时在几条线上(word, lines.length), remove);
+            return;
+        }
+        remove();
     }
 
     /** 第一步「关联起点」（设计「五、怎么连」第 1、2、8、9 条）：选词判定 → 这个词还没有节点标记的先写
@@ -3260,6 +3375,7 @@ class MindWire {
         upgradedWires.clear();
         // 「离开线的节点」的记号也只在内存里：卸载之后词回来了不接（已知限制，见 leftChains）
         leftChains.clear();
+        removedNodes.clear();
         upgradeFlights.clear();
         for (const [element, wl] of [...wireLayers]) {
             disposeLayer(element, wl);
