@@ -215,7 +215,7 @@ $tomato-wire-mark: '.protyle-wysiwyg span[data-type~="a"][data-href^="#tomato-mi
   position: relative;
   transition: background-color 0.15s;
 
-  // 圆点中心 ≈ 字底+4.5px，曲线起点 y=rect.bottom+11（顶缘 6~11）与之衔接（spec §4.1.1）
+  // 圆点中心 ≈ 字底+4.5px；线在没坐箭头的那一头一直画到这里（有箭头的那头停在 rect.bottom+11，顶缘 6~11，spec §4.1.1）
   &::after {
     content: "";
     position: absolute;
@@ -264,6 +264,15 @@ $tomato-wire-mark: '.protyle-wysiwyg span[data-type~="a"][data-href^="#tomato-mi
   &.tomato-mind-wire-arrow::after {
     display: none;
   }
+}
+
+// 浮窗里的线层画出了线：正文区下面垫一块空白，不然同行弧的下半截被浮窗的滚动容器裁掉（MindWire.ts 的
+// POPOVER_PAD_CLASS，画线时挂、没线和拆层时摘）。必须 !important：思源给这个元素写的是内联 padding
+// （app/src/protyle/ui/padding.ts 的 BACKLINK_EDITOR_PADDING），拖动浮窗大小时还会整个重写一遍（resize → setPadding）；
+// 样式表里的普通规则压不过内联（2026-12-01 实测：类挂上了、算出来还是 4px）。44 是照真机定的：单条同行弧最低处
+// 在正文区底边往下三十来像素，再留一点余量
+.block__popover .protyle-wysiwyg.tomato-mind-wire-popover-pad {
+  padding-bottom: 44px !important;
 }
 
 @keyframes tomato-mind-wire-flash {

@@ -510,13 +510,11 @@ export function isSearchUI(protyle: Protyle) {
     return e?.id === "searchPreview" || e?.id === "searchUnRefPreview"
 }
 
-/** 内核悬浮浮层（BlockPanel 容器 .block__popover，内核 Panel.ts:71）内的 protyle：
- * 悬停块引/反链计数弹出的预览浮层加载也 emit loaded-protyle-static，守卫链不认
- * 会把完整反链面板挂进浮层、盖住真面板（2026-09-02 □1 实锤）。浮层编辑器容器
- * 一律带 block__edit 类（Panel.ts:553，纯预览与可编辑浮窗无 DOM 二分），故只认
- * popover 容器祖先、不豁免 block__edit，一律无条件拦——「在悬浮窗内显示底部反链」
- * 设置项与 block__edit 判定 isFloatUI 恒等于 popover 内=死开关/死代码，已随
- * □7 a1（2026-09-02 用户拍板）整体退役。 */
+/** 内核悬浮浮层（BlockPanel 容器 .block__popover，内核 Panel.ts 的构造函数里建）内的 protyle：块引用悬停的预览
+ * 浮层加载时也 emit loaded-protyle-static（反链数字弹出的浮层不派，见 popoverEditors），守卫链不认会把完整反链面板
+ * 挂进浮层、盖住真面板（2026-09-02 □1 实锤）。浮层编辑器容器一律带 block__edit 类（纯预览与可编辑浮窗无 DOM 二分），
+ * 故只认 popover 容器祖先、不豁免 block__edit，一律无条件拦——「在悬浮窗内显示底部反链」设置项与 block__edit 判定
+ * isFloatUI 恒等于 popover 内=死开关/死代码，已随 □7 a1（2026-09-02 用户拍板）整体退役。 */
 export function isPopoverUI(protyle: Protyle) {
     const e = protyle?.protyle?.element as HTMLElement;
     return !!e?.closest(".block__popover");
@@ -624,6 +622,23 @@ export function getDocLastElement(protyle: IProtyle) {
 
 export function isEditor(protyle: IProtyle) {
     return !!getAttribute(protyle.element, "data-id") || events.isMobile
+}
+
+/** 思源浮窗面板（.block__popover，见 isPopoverUI）里的编辑器们：面板元素 → 登记在 window.siyuan.blockPanels 里的那个
+ *  面板对象 → 它对外的 editors（思源 app/src/block/Panel.ts）。思源对两种浮窗不一样（2026-12-01 在 3.8.12 上实测）：
+ *  块引用悬停的预览浮窗派「文档加载好」的事件；反链数字的浮窗不派（编辑器带着现成内容建，不走加载那条路），靠事件
+ *  接不上的东西（思维导线画线）得拿着面板元素自己来问。面板已经关了、或者还没登记进去 → 空数组 */
+export function popoverEditors(panel: HTMLElement): IProtyle[] {
+    const panels = (globalThis as { siyuan?: { blockPanels?: unknown[] } }).siyuan?.blockPanels ?? [];
+    const out: IProtyle[] = [];
+    for (const bp of panels as Array<{ element?: HTMLElement; editors?: Array<{ protyle?: IProtyle }> }>) {
+        if (bp?.element !== panel) continue;
+        for (const e of bp.editors ?? []) {
+            const p = e?.protyle;
+            if (p?.element && p.wysiwyg?.element && panel.contains(p.element)) out.push(p);
+        }
+    }
+    return out;
 }
 
 export function getDialogContainer(dialog: Dialog) {

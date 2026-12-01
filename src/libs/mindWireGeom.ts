@@ -91,7 +91,8 @@ export interface WordBox {
 /** 词级线端锚定信息（§12.2 R2/R3/R5）：edge 供 CSS 类名 toggle，dotY 供跨行 svg circle */
 export interface WordWireEnd {
     edge: "bottom" | "top";
-    /** 线端点 x、y（bottom+EP_GAP / top−顶缘出线距）。x 平时就是词中心，分道时沿词边排开（见 wordWireGeometry 的 lanes） */
+    /** 线端点 x、y（bottom+EP_GAP / top−顶缘出线距）——箭头坐的位置；没坐箭头的那一头，路径不停在这里、一直画到 dotY
+     *  （见 wordWireGeometry 的 arrowAt）。x 平时就是词中心，分道时沿词边排开（见 lanes） */
     x: number;
     y: number;
     /** 圆点中心 y（svg circle 消费；CSS 点走类名固定在缘外 4.5，这里和它对齐） */
@@ -201,13 +202,18 @@ export function segmentLanes(segments: readonly { wire: string; from: SegmentEnd
  *  像扇子打开；中段沿本端出线方向鼓（近道臂长、晚拐；远道臂短、先拐），同行反过来正道少垂（近的弧浅、远的从下面
  *  绕过近的那个词）。正着连、反着连是同一条曲线。同行、同行混着跨行的两种线头不交叉；两条都是跨行的，远的先拐时
  *  会横穿近的那条一次（就在共用词下方）——用户说过宁可交叉，要的是分得清哪根连哪个。穿过一个词的线（这个词是
- *  它的中间词）走正中，不排开
+ *  它的中间词）走正中，不排开。
+ *  arrowAt＝哪一头坐着箭头（0＝第一个词那头、1＝第二个词那头，不传＝没有箭头）。路径画到哪由它定：箭头那头停在
+ *  出线距处（箭头坐在端点上，尖离字缘 1 像素）；另一头一直画到圆点中心，线和圆点之间不留缝（流动兔 2026-11-30
+ *  反馈「线条离字太远」：v5.27.10 把出线距从 8 加到 11，圆点没跟着挪，线和圆点之间断了 4 像素）。曲线的形状
+ *  （控制点、弧深）、线端点（ends）、箭头方向（heads）都不随它变
  */
 export function wordWireGeometry(
     b1: WordBox, b2: WordBox,
     gapAbove1 = Infinity, gapAbove2 = Infinity,
     spread = 0,
     lanes: readonly [number, number] = [0, 0],
+    arrowAt: 0 | 1 | null = null,
 ): WordWireGeometry {
     const cy1 = (b1.top + b1.bottom) / 2;
     const cy2 = (b2.top + b2.bottom) / 2;
@@ -219,20 +225,24 @@ export function wordWireGeometry(
     const shift = (b: WordBox, lane: number, side: number) => clamp(lane * LANE_X * side, -(b.w / 2 - 4), b.w / 2 - 4);
     const x1 = b1.cx + shift(b1, lanes[0], dir);
     const x2 = b2.cx + shift(b2, lanes[1], -dir);
+    /** 这一头路径画到哪：箭头坐的那头停在出线距处（y）；另一头一直画到圆点中心（dotY） */
+    const drawnY = (end: 0 | 1, y: number, dotY: number) => (arrowAt === end ? y : dotY);
     if (sameLine) {
         let sag = clamp(dx * 0.2 + 12, 12, 40);
         if (dx < (b1.w + b2.w) / 2) sag *= 1.5;
         const y1 = b1.bottom + EP_GAP;
         const y2 = b2.bottom + EP_GAP;
+        const dotY1 = b1.bottom + DOT_FROM_EDGE;
+        const dotY2 = b2.bottom + DOT_FROM_EDGE;
         const qx = (x1 + x2) / 2;
         const laneBow = -((lanes[0] + lanes[1]) / 2) * LANE_BOW;
         const qy = Math.max(y1, y2) + Math.max(sag + laneBow, 4) + bow;
         return {
-            d: `M ${x1} ${y1} Q ${qx} ${qy} ${x2} ${y2}`,
+            d: `M ${x1} ${drawnY(0, y1, dotY1)} Q ${qx} ${qy} ${x2} ${drawnY(1, y2, dotY2)}`,
             mid: { x: (x1 + 2 * qx + x2) / 4, y: (y1 + 2 * qy + y2) / 4 },
             ends: [
-                { edge: "bottom", x: x1, y: y1, dotY: b1.bottom + DOT_FROM_EDGE },
-                { edge: "bottom", x: x2, y: y2, dotY: b2.bottom + DOT_FROM_EDGE },
+                { edge: "bottom", x: x1, y: y1, dotY: dotY1 },
+                { edge: "bottom", x: x2, y: y2, dotY: dotY2 },
             ],
             // 箭头尖指向词：曲线从控制点弧向两端，端点处的朝向=端点−控制点，即曲线在该端的
             // 切线方向——朝上、朝外（左端偏左、右端偏右），词距越大越接近水平（间距 264px
@@ -261,16 +271,18 @@ export function wordWireGeometry(
     const reach2 = Math.max(arm + lanes[1] * LANE_BOW, 4);
     const c1y = y1 + reach1 * a1;
     const c2y = y2 + reach2 * a2;
+    const dotY1 = e1 === "bottom" ? b1.bottom + DOT_FROM_EDGE : b1.top - DOT_FROM_EDGE;
+    const dotY2 = e2 === "bottom" ? b2.bottom + DOT_FROM_EDGE : b2.top - DOT_FROM_EDGE;
     return {
-        d: `M ${x1} ${y1} C ${x1 + bow} ${c1y} ${x2 + bow} ${c2y} ${x2} ${y2}`,
+        d: `M ${x1} ${drawnY(0, y1, dotY1)} C ${x1 + bow} ${c1y} ${x2 + bow} ${c2y} ${x2} ${drawnY(1, y2, dotY2)}`,
         // C1.x=p1.x+bow、C2.x=p2.x+bow → 中点 x＝两端均值＋0.75×bow；不分道时 C1y+C2y≡y1+y2 → mid.y=(y1+y2)/2
         mid: {
             x: (x1 + x2) / 2 + 0.75 * bow,
             y: (y1 + 3 * c1y + 3 * c2y + y2) / 8,
         },
         ends: [
-            { edge: e1, x: x1, y: y1, dotY: e1 === "bottom" ? b1.bottom + DOT_FROM_EDGE : b1.top - DOT_FROM_EDGE },
-            { edge: e2, x: x2, y: y2, dotY: e2 === "bottom" ? b2.bottom + DOT_FROM_EDGE : b2.top - DOT_FROM_EDGE },
+            { edge: e1, x: x1, y: y1, dotY: dotY1 },
+            { edge: e2, x: x2, y: y2, dotY: dotY2 },
         ],
         // 箭头尖指向本端词：线离开端点的方向是「端点→控制点」＝(bow, 臂×a)，反过来就是 (−bow, −臂×a)；
         // 不岔开时就是竖直的——底缘出线朝上、顶缘出线朝下（控制臂 a 的反方向）。

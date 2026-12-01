@@ -3,7 +3,7 @@ import { mount, unmount } from "svelte";
 import { mindWireBlockWire, mindWireCheckbox, mindWireColorfull, mindWireDocMenu, mindWireDynamicLine, mindWireEnable, mindWireGlobalMenu, mindWireHoverBar, mindWireLine, mindWireStarRefOnly, mindWireWidth, mindWireWordWire, } from "./libs/stores";
 import { BaseTomatoPlugin } from "./libs/BaseTomatoPlugin";
 import { events, EventType } from "./libs/Events";
-import { getAttribute, getID, isEditor, normalizeWordRange, selectionBlankSide, siyuan } from "./libs/utils";
+import { getAttribute, getID, isEditor, isPopoverUI, normalizeWordRange, popoverEditors, selectionBlankSide, siyuan } from "./libs/utils";
 import { murmurHash3 } from "./libs/hash";
 import { winHotkey } from "./libs/winHotkey";
 import { gatedAddCommand } from "./libs/cmdGate";
@@ -48,6 +48,8 @@ const TOOLBAR_CLASS = "tomato-mind-wire-toolbar";
 const ARROW_CLASS = "tomato-mind-wire-arrow";
 /** svg 箭头三角形（尖朝着词） */
 const ARROWHEAD_CLASS = "tomato-mind-wire-arrowhead";
+/** 浮窗里的正文区画出了线时给它挂的类：样式表里靠这个类在下面垫出一块空白（垫多少、为什么要 !important 见 index.scss） */
+const POPOVER_PAD_CLASS = "tomato-mind-wire-popover-pad";
 /** 迷你条「箭头」钮 */
 const ARROW_BTN_CLASS = "tomato-mind-wire-arrow-btn";
 const STUB_CLASS = "tomato-mind-wire-stub";
@@ -113,6 +115,11 @@ interface WireLayer {
     rafId: number;
     /** 亮着的线暂时挪进去的分组（topGroupOf）；重画清空 svg 之后它是废的，要重新建 */
     top: Element | null;
+    /** 只画不写：浮窗里的编辑器（isPopoverUI）。它加载的常常只是文档的一部分，照着页面上有什么去清理线、接着做
+     *  升级、接回离开的节点，都会把没显示出来的那一头当成没了——这些自动的写一概不跑。当初不在这种副本里画线
+     *  （评审 P1-2）防的就是这个；现在放进来画，靠这个标记守住。用户自己在线上点小条改颜色、开关箭头是明着点的，
+     *  照常生效，不归它管 */
+    readOnly: boolean;
 }
 
 /** 残端 chip 记录：ys=两端内容坐标纵向区间（滚动期纯数字判定免布局读取）；
@@ -122,8 +129,16 @@ interface StubRec {
     chips: [HTMLButtonElement, HTMLButtonElement];
 }
 
-/** key = protyle.element（每编辑器一份层；isEditor 守卫下反链/搜索副本不进表） */
+/** key = protyle.element（每编辑器一份层；isEditor 守卫下反链/搜索副本不进表；浮窗里的编辑器进表，见 watchPopovers） */
 const wireLayers = new Map<HTMLElement, WireLayer>();
+
+/** 浮窗面板的监视器（见 watchPopovers）：插件卸载时停 */
+let popoverWatch: MutationObserver | null = null;
+/** 浮窗里补画的代际：卸载时加一，还在等浮窗加载的那几份到此为止 */
+let popoverGen = 0;
+/** 正在盯着的面板 → 盯它的是哪一代（见 popoverGen）：同一个面板同一代只盯一份，总开关来回拨不叠加；
+ *  插件重载换了代，重新盯 */
+const popoverPolls = new Map<HTMLElement, number>();
 
 /** 滚动容器：.protyle-content，无则 wysiwyg.parentElement 兜底（spec §2.1） */
 function scrollerOf(protyle: IProtyle): HTMLElement | null {
@@ -141,6 +156,9 @@ function clearAnchors(element: HTMLElement) {
 }
 
 function disposeLayer(key: HTMLElement, wl: WireLayer) {
+    // 代际加一：正等内核回话的那回重画回来看到对不上就停手，不再往页面上写（拆层之后层已经不在页面上了，
+    // 浮窗正文区上垫底的类却还挂得上——卸载插件时撞上这一下，垫过的空白就没人收回去了）
+    wl.gen++;
     wl.mo.disconnect();
     wl.ro.disconnect();
     if (wl.timer) clearTimeout(wl.timer);
@@ -148,7 +166,13 @@ function disposeLayer(key: HTMLElement, wl: WireLayer) {
     wl.scroller.removeEventListener("scroll", wl.scrollHandler);
     wl.layer.remove(); // chip 挂层内随层移除，stubs 数组随 wl 丢弃
     removeWireToolbar(); // 单例迷你条（一指针同时刻只可能挂在本层）
+    unpadPopover(wl);
     wireLayers.delete(key);
+}
+
+/** 浮窗正文区上垫底的类摘掉（见 drawWireLayer 末尾）。只画不写的层才有；别的层是空操作 */
+function unpadPopover(wl: WireLayer) {
+    if (wl.readOnly) wl.protyle.wysiwyg?.element?.classList.remove(POPOVER_PAD_CLASS);
 }
 
 function removeWireLayer(protyle: IProtyle) {
@@ -156,6 +180,50 @@ function removeWireLayer(protyle: IProtyle) {
     const wl = element && wireLayers.get(element);
     if (wl) disposeLayer(element, wl);
     clearAnchors(element);
+}
+
+/** 盯着页面上冒出来的浮窗面板（思源的 .block__popover，直接挂在 body 下：鼠标停在反链数字上弹出的反向链接、块引用的
+ *  悬停预览等）。面板里的编辑器没有 data-id，isEditor 认不出。思源对两种浮窗不一样（3.8.12 源码核过，反链那种 2026-12-01
+ *  真机实测）：块引用悬停的预览浮窗，编辑器是照常加载文档的，会派「文档加载好」的事件；反链数字的浮窗里的编辑器是带着
+ *  现成内容建的（思源 app/src/protyle/index.ts 里「if (options.backlinkData)」那一段直接返回），不派，事件那条路接不上。
+ *  所以面板一插进页面，就拿着面板元素自己去找它里面的编辑器画线（流动兔 2026-11-30 反馈：这种悬浮窗里线上的词带着圆点、
+ *  却没有线）。只看 body 的直接子节点，页面别处的增删不惊动它 */
+function watchPopovers() {
+    if (popoverWatch) return;
+    popoverWatch = new MutationObserver((muts) => {
+        for (const m of muts) {
+            for (const n of m.addedNodes) {
+                if (n instanceof HTMLElement && n.classList.contains("block__popover")) void drawPopoverLater(n);
+            }
+        }
+    });
+    popoverWatch.observe(document.body, { childList: true });
+}
+
+/** 浮窗面板刚插进页面时，里面多半还没有加载完的编辑器：隔 100 毫秒看一次，哪个编辑器有了内容就给哪个画线
+ *  （一个面板里可以有好几个）。头 8 秒这么看；之后改成每秒看一次、看到面板关了为止——钉住的反链浮窗里过一会儿再
+ *  展开一个折叠的条目，思源会在同一个面板里另起一份编辑器（app/src/layout/dock/BacklinkContent.ts 的 toggleItem），
+ *  这种编辑器不派事件，只能靠这里把它找出来。面板关了（从页面上摘掉）、总开关关着、插件卸载了就停。编辑器有了线层之后
+ *  内容再变，由线层自己的监视器重画（见 ensureLayer） */
+async function drawPopoverLater(panel: HTMLElement) {
+    const gen = popoverGen;
+    if (popoverPolls.get(panel) === gen) return;
+    popoverPolls.set(panel, gen);
+    const drawn = new Set<IProtyle>();
+    try {
+        for (let i = 0; ; i++) {
+            if (gen !== popoverGen || !panel.isConnected || !mindWireEnable.get()) return;
+            for (const protyle of popoverEditors(panel)) {
+                if (drawn.has(protyle) || !protyle.wysiwyg?.element?.querySelector("[data-node-id]")) continue;
+                drawn.add(protyle);
+                redrawWire(protyle);
+            }
+            await new Promise((resolve) => setTimeout(resolve, i < 80 ? 100 : 1000));
+        }
+    } finally {
+        // 期间换了一代、别的份已经在盯它了：登记留着
+        if (popoverPolls.get(panel) === gen) popoverPolls.delete(panel);
+    }
 }
 
 function ensureLayer(protyle: IProtyle): WireLayer | null {
@@ -175,7 +243,7 @@ function ensureLayer(protyle: IProtyle): WireLayer | null {
     if (getComputedStyle(scroller).position === "static") scroller.style.position = "relative";
 
     // 词上单击的拦截不在这里：点词一律走 MindWire.onWordMarkClick（document 级 capture，见那里的注释）
-    const wl: WireLayer = { protyle, element, layer, svg, scroller, mo: null, ro: null, timer: undefined, gen: 0, stubs: [], scrollHandler: () => {}, rafId: 0, top: null };
+    const wl: WireLayer = { protyle, element, layer, svg, scroller, mo: null, ro: null, timer: undefined, gen: 0, stubs: [], scrollHandler: () => {}, rafId: 0, top: null, readOnly: isPopoverUI({ protyle } as Protyle) };
     // 滚动三态（□4 spec §4.1.4）：只切残端 chip 显隐（rAF 节流合并滚动帧），
     // 线本体/裁剪零滚动监听（内容坐标系自然涌现）；chip 几何挂载时定死随内容走
     wl.scrollHandler = () => {
@@ -335,6 +403,7 @@ function blankLayer(wl: WireLayer) {
     removeWireToolbar(); // 迷你条/chip 挂层（非 svg），须单独清
     clearAnchors(wl.element);
     clearWordMarks(wl.element);
+    unpadPopover(wl); // 没线就不垫（见 drawWireLayer 末尾）
 }
 
 /** 全量重画：清锚点染色→收线对→逐对画线；锚点未渲染（虚拟滚动）跳过由下轮补。
@@ -348,6 +417,8 @@ async function drawWireLayer(protyle: IProtyle, wl: WireLayer, skipChainCleanup 
             return;
         }
         const gen = ++wl.gen;
+        /** 只画不写（浮窗里的编辑器，见 WireLayer.readOnly）：清理、接着做升级、接回离开的节点都不跑 */
+        const readOnly = wl.readOnly;
         const attr = await siyuan.getBlockAttrs(protyle.block.rootID)
         if (wl.gen != gen) return;
         const en = attr?.["custom-mindwire-enable"]
@@ -483,7 +554,7 @@ async function drawWireLayer(protyle: IProtyle, wl: WireLayer, skipChainCleanup 
             // 打开长文档这一下就删（2026-11-26 实例复现）。所以页面上没有的先当候选，内核两级确认
             // （wiresGoneFromDoc）后才删；没确认成的一条都不删
             const candidates = absentWireIds(seen, attr?.[RELATIONS_ATTR], attr?.[ARROWS_ATTR]);
-            if (candidates.length) {
+            if (candidates.length && !readOnly) {
                 const goneFromDoc = await wiresGoneFromDoc(protyle.block.rootID, candidates);
                 if (wl.gen != gen) return;
                 if (goneFromDoc?.size || knownDeleted?.size) {
@@ -527,7 +598,7 @@ async function drawWireLayer(protyle: IProtyle, wl: WireLayer, skipChainCleanup 
             // 这么画），确认不成的一条都不删。一次重画里每条线只过一遍这里：缺几个节点并成一次问、一次写；
             // 正在升级的线、重画认出「做到一半」等着接着做的线、旧属性里还留着线号的线（升级没收尾）不碰。
             // 清完写回属性、重画，两头的线接上
-            if (!skipChainCleanup) {
+            if (!skipChainCleanup && !readOnly) {
                 /** 问过内核才知道升级没收尾的旧线（见下面 cleanup）：这回也不碰 */
                 let unfinished: string[] = [];
                 /** 这回不碰的线：正在升级的、重画认出「做到一半」还等着接着做的（halfDone）、问过内核才知道没收尾的
@@ -604,11 +675,17 @@ async function drawWireLayer(protyle: IProtyle, wl: WireLayer, skipChainCleanup 
             }
             // 离开线的节点回到页面上了：接回原来的位置（见 leftChains）。清理之后紧跟着的那回重画（skipChainCleanup）
             // 也走到这里——词在清理等内核回话的当口回来了，清理照旧把它去掉，靠这一步接回来。写成了重画，这一回到此为止
-            if (await reattachDeparted(protyle, wl, gen, attr?.[CHAINS_ATTR], marksSeen)) {
+            if (!readOnly && await reattachDeparted(protyle, wl, gen, attr?.[CHAINS_ATTR], marksSeen)) {
                 redrawWire(protyle, true);
                 return;
             }
         }
+        // 浮窗的内容区刚好包住文字，同行弧要往下伸三十来像素，下半截会被它的滚动容器裁到可视区外（2026-12-01 实测：
+        // 弧最低在内容区往下第 77 像素处、可视高度只有 59）。画出了线就给正文区挂个类，样式表里靠这个类在下面垫出这块
+        // 地方；面板的高度思源定死了，垫出来的空间从面板原有的留白里出，面板不会变大。没画出线（blankLayer）、线层拆掉
+        // （disposeLayer）时把类摘掉。不走内联样式：思源给这个元素写的是内联 padding，而且 resize 浮窗时会整个重写一遍
+        // （app/src/protyle/util/resize.ts → setPadding），内联的值既压不过它、也会被它冲掉
+        if (readOnly) protyle.wysiwyg.element.classList.toggle(POPOVER_PAD_CLASS, n + nw > 0);
         dlog(`draw ok root=${protyle.block.rootID} pairs=${n} word=${nw} scrollTop=${sc.scrollTop}`);
         // 残端 chip 水平钳制（spec §4.2）+ 占位带避让（□5 P1）：挂载循环结束后统一测量
         // （免逐个交错读写强制回流）；visibility 隐藏态保布局，offsetWidth 可测。避让先于
@@ -637,7 +714,7 @@ async function drawWireLayer(protyle: IProtyle, wl: WireLayer, skipChainCleanup 
         // 页面上又剩着一处同线号的旧链接（副本）时也全中——接着做会把副本的旧链接换成线上的节点标记，副本被并进线里。
         // 分得出的是「缺的那个节点的标记还在不在文档里」；内核没答上来就不接着做，等它答上来的那回重画
         // （没确认成不动，和清理一个规矩）。用户点了还挂着旧链接的那一头照常接着做，不过这一问
-        if (wordWireOn() && halfDone.length) {
+            if (!readOnly && wordWireOn() && halfDone.length) {
             const gone = await nodesGoneFromDoc(protyle.block.rootID, chainNodesMissing(attr?.[CHAINS_ATTR], halfDone, marksSeen));
             if (wl.gen != gen) return;
             const ready = resumableLegacyWires(halfDone, attr?.[CHAINS_ATTR], marksSeen, gone);
@@ -1030,7 +1107,7 @@ function drawWordOne(
     // □3 方向感知锚点（spec §12）：跨行时对端在上→本端顶缘出线，几何（缘/端点/圆点）全在
     // wordWireGeometry 内一次判定；top 类名给 CSS ::after 圆点翻字顶（svg 路径走 ends.dotY）。
     // 一个词只挂得下一个 CSS 圆点：第一次当端点时定下落在哪一缘，之后再当端点、出线缘不一样的由 svg 补画
-    const geo = wordWireGeometry(a1, a2, from.gapAbove, to.gapAbove, spread, lanes);
+    const geo = wordWireGeometry(a1, a2, from.gapAbove, to.gapAbove, spread, lanes, arrowAt);
     for (const [s, end] of [[s1, geo.ends[0]], [s2, geo.ends[1]]] as const) {
         if (!pass.dotEdge.has(s)) pass.dotEdge.set(s, end.edge);
         s.classList.toggle("tomato-mind-wire-top", pass.dotEdge.get(s) === "top");
@@ -2559,6 +2636,14 @@ class MindWire {
                 mindWireEnable.get() ? redrawWire(p.protyle) : removeWireLayer(p.protyle);
             }
         });
+        // 开着的浮窗也一样：开了补画，关了拆线层
+        document.querySelectorAll(".block__popover").forEach((panel) => {
+            if (mindWireEnable.get()) {
+                void drawPopoverLater(panel as HTMLElement);
+            } else {
+                popoverEditors(panel as HTMLElement).forEach(removeWireLayer);
+            }
+        });
     }
 
     private mindMenu(detail: TomatoMenu) {
@@ -3082,7 +3167,10 @@ class MindWire {
             if (eventType == EventType.loaded_protyle_static || eventType == EventType.loaded_protyle_dynamic || eventType == EventType.click_editorcontent || eventType == EventType.switch_protyle) {
                 navigator.locks.request("lock 2025-5-24 17:24:27", { ifAvailable: true }, async (lock) => {
                     const element = detail?.protyle?.element;
-                    if (lock && element && isEditor(detail?.protyle)) {
+                    // 浮窗里的编辑器（isPopoverUI）也画：反链数字上悬停弹出的反向链接、块引用的预览里，线上的词带着圆点
+                    // 却没有线（流动兔 2026-11-30 反馈）。块引用的预览浮窗靠这里（思源给它派这个事件）；反链数字的浮窗
+                    // 思源不派，靠 watchPopovers。两头进来的都是同一份层，只画不写，见 drawWireLayer 的 readOnly
+                    if (lock && element && (isEditor(detail?.protyle) || isPopoverUI(detail as Protyle))) {
                         if (mindWireEnable.get()) {
                             redrawWire(detail.protyle);
                         } else {
@@ -3092,10 +3180,15 @@ class MindWire {
                 });
             }
         });
+        // 盯浮窗和上面的事件监听一样，赶在下面那次网络往返之前就开：等它的时候冒出来的浮窗也要接住
+        watchPopovers();
         await verifyKeyTomato()
 
         // 插件重载跨代残留：window.eval 无模块缓存，旧层 DOM 会被本轮继承，先清扫
         document.querySelectorAll(`.${LAYER_CLASS}`).forEach(e => e.remove());
+        // 上面一并摘掉的还有本轮的层：事件监听和盯浮窗都赶在上面那次网络往返之前就开了，等的那会儿已经有编辑器建起了层。
+        // 内存里的记录跟着拆，不然补画时还画在那层已经不在页面上的壳里，线永远出不来
+        for (const [element, wl] of [...wireLayers]) disposeLayer(element, wl);
 
         this.plugin.eventBus.on("open-menu-content", ({ detail }) => {
             // 单元格里右键时内核递来的是这一格的内层编辑器（events.protyle 记不到它），
@@ -3141,12 +3234,18 @@ class MindWire {
             getAllEditor().forEach(p => {
                 if (isEditor(p.protyle) && p.protyle?.block?.rootID) redrawWire(p.protyle);
             });
+            // 重载插件时已经开着的浮窗（钉住的那种）也补画
+            document.querySelectorAll(".block__popover").forEach((panel) => void drawPopoverLater(panel as HTMLElement));
         }
     }
 
     onunload() {
         // 卸载前起的异步流程（连线、删线、取消、拾回）到此为止，await 回来不再往下走
         flowGen++;
+        popoverGen++;
+        popoverWatch?.disconnect();
+        popoverWatch = null;
+        popoverPolls.clear(); // 旧代的那几份回来看到代际不对自己会停
         removeMindWireSeam();
         document.removeEventListener("selectionchange", this.onSelectionChange);
         document.removeEventListener("click", this.onWordMarkClick, true);
