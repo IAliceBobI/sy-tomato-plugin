@@ -43,7 +43,7 @@ import {
     removeAnnotation,
     updateAnnotation,
 } from "./libs/annotationsAttr";
-import { ANNO_SPAN_SEL, annoIdFromHref, blockSubRanges, hasBlockLevelEntry, markAnnoFragments, type BlockSubRange } from "./libs/annoDom";
+import { ANNO_BLOCK_CLASS, ANNO_SPAN_SEL, annoIdFromHref, blockSubRanges, hasBlockLevelEntry, markAnnoFragments, type BlockSubRange } from "./libs/annoDom";
 import { stripAllAnnoLinks, stripAnnoLinks } from "./libs/annoKramdown";
 import {
     buildAnnoNoteBlockMD,
@@ -55,12 +55,15 @@ import { newDraftBlock, sweepDraftDoc } from "./libs/annoDraft";
 import { runCollect } from "./libs/annoCollect";
 import { clearChat } from "./libs/annoChat";
 import { annoPop } from "./libs/annoPop";
+import { ANNO_LAYER_CLASS, annoLayer } from "./libs/annoLayer";
+import { registerAnnoColors, resetAnnoColors } from "./libs/annoColors";
+import { lastVerifyResult } from "./libs/user";
 import { tomatoI18n } from "./tomatoI18n";
 import type { TomatoAnnotation } from "./libs/annotationsAttr";
 import AnnoEdit from "./AnnoEdit.svelte";
 import AnnoBubble from "./AnnoBubble.svelte";
 
-const BLOCK_CLASS = "tomato-anno-block";
+const BLOCK_CLASS = ANNO_BLOCK_CLASS;
 /** 块级色条 hover 热区宽（spec §2.2：色条 3px + 向左外扩 10px ≈ 14px） */
 const HOT_ZONE = 14;
 /** 编辑弹窗尺寸/位置记忆 key（思源原生 dialogPosition 存储；data-key 同值挂 dialog 根，□3） */
@@ -156,16 +159,36 @@ class Annotations {
             }
         });
 
+        // 悬停预览作废：没起的不再起，已经弹出来的收起（点开的查看气泡不动）
+        const dropPreview = () => {
+            this.cancelPreview();
+            if (this.popMode === "preview") this.hidePop("preview");
+        };
         const onDocMouseOver = (ev: MouseEvent) => {
             if (events.isMobile) return;
             const t = ev.target as Element;
-            if (!t?.closest?.(".protyle-wysiwyg")) return; // 非编辑区短路（reasoning P2-7）
+            // 气泡自身：什么都不动（长批注要从标记挪进气泡里滚动着看）。必须整段短路——往下走会认成「离开标记」把预览收起
+            if (t?.closest?.(".tomato-anno-pop")) return;
+            // 鼠标出了编辑区（工具栏、状态栏、侧栏）：路过的标记刚起的预览作废。
+            // 实测 2026-12-02：鼠标划过一个标记后停到底部状态栏上，300 毫秒后气泡照弹
+            if (!t?.closest?.(".protyle-wysiwyg")) {
+                dropPreview();
+                return;
+            }
+            // 就近常显的卡片和引线不在正文里（层挂在滚动容器下）：鼠标移上去同样作废——卡片滚出屏幕时看着标记
+            // 刚起了预览，接着移到别的卡片上，老气泡不该追出来盖在卡片上
+            if (t.closest(`.${ANNO_LAYER_CLASS}`)) {
+                dropPreview();
+                return;
+            }
             const anchor = this.anchorFrom(t, ev.clientX);
             if (anchor === this.previewAnchor) return;
-            this.cancelPreview();
-            if (this.popMode === "preview") this.hidePop("preview");
+            dropPreview();
             this.previewAnchor = anchor;
             if (!anchor) return;
+            // 这条批注的卡片正显示在屏幕里（就近常显开着）：不再弹悬停气泡，鼠标碰到标记时卡片、引线、标记整组
+            // 已经醒目（annoLayer 自己做）。卡片滚出屏幕、打字时变透明、手机端、浮窗里的，照旧弹
+            if (annoLayer.isShown(anchor)) return;
             this.previewTimer = setTimeout(() => {
                 this.previewTimer = null;
                 this.show(anchor, "preview");
@@ -224,6 +247,8 @@ class Annotations {
                     onDelete: (entry: TomatoAnnotation, anchor: HTMLElement) => this.confirmRemove(entry, anchor),
                     onAppend: (entry: TomatoAnnotation, text: string, anchor: HTMLElement) =>
                         this.enqueue(() => this.doAppendReply(entry, text, anchor)),
+                    onColor: (entry: TomatoAnnotation, color: string | null, anchor: HTMLElement) =>
+                        this.enqueue(() => this.doSetColor(entry.id, color, anchor)),
                 },
             }) as any;
         };
@@ -246,6 +271,9 @@ class Annotations {
             this.popMode = null;
         };
         (globalThis as any)[CLEANUP_REG] = this.cleanup;
+        // 批注「就近常显」画层（设计 docs/superpowers/specs/2026-12-01-anno-place-design.md「三」第 5 条：装载处
+        // 只多这一句）：开关 commentBoxAnnoNearby 开着才建层，开关一改即时生效（annoLayer 自己订阅）
+        annoLayer.onload();
     }
 
     private ensureBubble: () => void = () => { };
@@ -255,6 +283,8 @@ class Annotations {
         this.cleanup?.();
         this.cleanup = null;
         (globalThis as any)[CLEANUP_REG] = null;
+        annoLayer.unload(); // 就近常显的层、监听、计时器一并清掉
+        resetAnnoColors(); // 批注颜色的样式规则（旧代的样式表：新一代首次登记时按 id 摘掉重建）
     }
 
     // ---------- 创建链路（旧 findDivs 的新流程，入口语义不变：右键菜单/⌥⇧F） ----------
@@ -292,8 +322,9 @@ class Annotations {
                 }
             };
             // rich 模式预建草稿与入口取数并行（草稿块插入是一次内核往返，重叠掉 fetchSource
-            // 串行段；plain 模式不建——秒开链路建了即删纯浪费）
-            const draftP = commentBoxAnnoEditorMode.get() === "plain" ? null : newDraftBlock("");
+            // 串行段；plain 模式不建——秒开链路建了即删纯浪费）。带上当前文档所在的笔记本：
+            // 设置的草稿本已关闭时草稿落到这一本（annoDraft.ensureDraftDocID，2026-12-01）
+            const draftP = commentBoxAnnoEditorMode.get() === "plain" ? null : newDraftBlock("", protyle.notebookId);
             const [source, ctxExtra] = await Promise.all([fetchSource(), this.chatContextExtra(host)]);
             debugLog("anno_create", `phase=source_ready ms=${Date.now() - t0}`, "anno");
             // 预生成 annoId 透传落库（makeAnnotation 可选 id）：创建期 AI 对话缓存 key 与落库条目同源，
@@ -662,6 +693,60 @@ class Annotations {
         return true;
     }
 
+    /** 气泡色点 → 改这条批注自己的颜色（Pro，2026-12-02 bear 定）：所有宿主块同步改 color，正文和 time 都不动
+     *  （改个颜色不算修改批注，不触发按日期归档的搬家）→ 读回验证 → 手动刷 DOM 属性（样式规则在 syncDiv 里
+     *  跟着登记，就近常显的卡片和引线读属性重画）→ 重开查看气泡（色点高亮跟上）。
+     *  门禁两层：气泡上没激活 Pro 点了只弹解锁框（AnnoBubble.pickColor）；这里再拦一道，没激活不写 */
+    private async doSetColor(annoId: string, color: string | null, anchor: HTMLElement): Promise<boolean> {
+        if (lastVerifyResult() !== true) {
+            siyuan.pushMsg(tomatoI18n.需要Pro(tomatoI18n.批注颜色));
+            return false;
+        }
+        if ((await this.readonlyOf(anchor)) === "true") {
+            siyuan.pushMsg(tomatoI18n.文档只读);
+            return false;
+        }
+        const ids = await this.holderIdsFor(annoId);
+        if (ids.length === 0) {
+            siyuan.pushMsg(tomatoI18n.批注已被删除);
+            return false;
+        }
+        let cur: { [id: string]: Record<string, string> } | null = null;
+        try {
+            cur = await siyuan.batchGetBlockAttrs(ids);
+        } catch { /* 静默 null 与异常同路处理 */ }
+        if (cur == null) {
+            siyuan.pushMsg(tomatoI18n.批注写入失败);
+            return false;
+        }
+        const ops = ids.map((id) => ({
+            id,
+            attrs: { [ANNOTATIONS_ATTR]: updateAnnotation(cur![id]?.[ANNOTATIONS_ATTR], annoId, { color }) },
+        }));
+        try {
+            await siyuan.batchSetBlockAttrs(ops);
+        } catch { /* 读回验证兜住 */ }
+        let after: { [id: string]: Record<string, string> } | null = null;
+        try {
+            after = await siyuan.batchGetBlockAttrs(ids);
+        } catch { /* 同上 */ }
+        const written = after != null && ids.every((id) =>
+            after![id] == null // 宿主块已被他端删除：放行（doEditSave 同款）
+            || parseAnnotations(after![id]?.[ANNOTATIONS_ATTR]).some((e) => e.id === annoId && (e.color ?? null) === color));
+        if (!written) {
+            siyuan.pushMsg(tomatoI18n.批注写入失败);
+            return false;
+        }
+        ids.forEach((id, i) => {
+            this.divsById(id).forEach((div) => {
+                setAttribute(div, ANNOTATIONS_ATTR, ops[i].attrs[ANNOTATIONS_ATTR]);
+                this.syncDiv(div);
+            });
+        });
+        if (anchor.isConnected) this.show(anchor, "view");
+        return true;
+    }
+
     /** □9 评论式追加：目标批注 replies 尾加一条（doEditSave 同款读改写+读回验证范式）；
      *  主 text/主 time 不动（归档天不漂移）；软限信号不拦截；成功后重开查看气泡（新代 entries
      *  触发 {#key} 重渲染=时间线即现）+ 刷新编辑器内引用该批注的 anno-note 卡面 */
@@ -860,6 +945,7 @@ class Annotations {
         const entries = parseAnnotations(div.getAttribute(ANNOTATIONS_ATTR));
         div.classList.toggle(BLOCK_CLASS, hasBlockLevelEntry(entries));
         markAnnoFragments(div); // 拆段归一：块内同批注碎片收帽拼缝（陆杰 09-16）
+        registerAnnoColors(getAttribute(div, "data-node-id") ?? "", entries); // 设了自己颜色的批注：正文标记跟色
     }
 
     private syncClasses(protyle: IProtyle) {

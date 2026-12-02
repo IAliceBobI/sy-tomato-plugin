@@ -2,7 +2,9 @@
 // 拍板（handoff □4 mini-spec 倾向落地）：**关闭即删**——重开编辑弹窗从属性 text 回填草稿块，
 // 等价「续写上条内容」且无残留态可管理；崩溃/中断残留由启动清扫兜底。
 // - 草稿文档 = 全局单文档 ".tomato-批注草稿"。落点（2026-09-02 二轮拍板「藏上个月」）：
-//   选定笔记本（用户设置 commentBoxAnnoDraftNotebook > 官方日记本判定 local-dailynoteid/单本 > 当前笔记本）
+//   选定笔记本（用户设置 commentBoxAnnoDraftNotebook > 官方日记本判定 local-dailynoteid/单本 > 当前笔记本；
+//   设置的那本已关闭/已删 → 当没配，直接改用当前文档所在的笔记本并提示，不经日记本——2026-12-01 bear 定，
+//   pickDraftBox。此前照旧拿去建文档，内核对关闭的笔记本回「查询笔记本失败」，加不了批注）
 //   > 本内最近一篇日记的「上一个月目录」（当月在用易被翻见，上月是过去式无感；月段名非 YYYY-MM 时
 //   退化到日记的祖父层；无日记结构则落本根）。上月目录不存在=自动造空月份文档（与真实月份同构）。
 //   首次创建定终身：之后按标题全库扫描复用，跨月不搬家；设置面板默认显示日记本
@@ -11,10 +13,11 @@
 // - 清扫只清不建：启动时若找到草稿文档则清空子块（注：多窗口同工作区极端场景会误伤他窗在编辑的草稿，
 //   单窗口为主流用法，接受该边界——属性是 source of truth，草稿丢了重开编辑即恢复）
 import { Dialog } from "siyuan";
-import { siyuan } from "./utils";
+import { DocCreateError, siyuan } from "./utils";
 import { commentBoxAnnoDraftNotebook, DRAFT_NOTEBOOK_KEY } from "./stores";
 import { events } from "./Events";
 import { escapeHtml, stripDraftShell } from "./annoKramdown";
+import { tomatoI18n } from "../tomatoI18n";
 
 export const DRAFT_DOC_TITLE = ".tomato-批注草稿";
 /** 模块级缓存：同会话重复开弹窗免查；reload=新代模块自然失效（window.eval 无模块缓存，AGENTS 踩坑表） */
@@ -224,13 +227,53 @@ async function latestDiaryHPath(box: string): Promise<string> {
     }
 }
 
-export async function ensureDraftDocID(): Promise<string> {
+/** 指定的笔记本还开着才用它（纯函数，单测覆盖）：openIDs=开着的笔记本号；null=没拿到列表（接口失败）→
+ *  不拦、照旧用指定的，免得一次查询失败把好端端的设置判成没配。草稿链、收集链共用 */
+export function liveBoxID(configured: string, openIDs: readonly string[] | null): string {
+    if (!configured || !openIDs) return configured;
+    return openIDs.includes(configured) ? configured : "";
+}
+
+export type DraftBoxPick = { box: string; from: "configured" | "current" | "none" };
+
+/** 草稿文档建在哪一本（纯函数，单测覆盖）：指定的那本还开着→它；已关闭/已删→当前文档所在的笔记本
+ *  （2026-12-01 bear 定：关了就落到正在读的文档那本，不经日记本）；没配过、或关了又拿不到当前本→none，
+ *  交给后面的日记本那一档 */
+export function pickDraftBox(configured: string, currentBox: string, openIDs: readonly string[] | null): DraftBoxPick {
+    if (!configured) return { box: "", from: "none" };
+    if (liveBoxID(configured, openIDs)) return { box: configured, from: "configured" };
+    return currentBox ? { box: currentBox, from: "current" } : { box: "", from: "none" };
+}
+
+/** 开着的笔记本号列表；没拿到列表返回 null（判定按「不拦」处理） */
+function openBoxIDs(books: { id?: string; closed?: boolean }[] | null): string[] | null {
+    return books ? books.filter((b) => !b.closed).map((b) => b.id ?? "") : null;
+}
+
+/** 最近一次建草稿文档没成的原因（""=没出错）。编辑弹窗拿不到草稿时把它带进提示——以前只说
+ *  「请重试」，笔记本关了的时候重试多少次都一样，原因只有开控制台才看得见（2026-12-01） */
+let draftDocErrorText = "";
+export function draftDocError(): string {
+    return draftDocErrorText;
+}
+
+/** currentBox=当前文档所在的笔记本（入口从编辑器上取了传进来；没传退回 events.boxID） */
+export async function ensureDraftDocID(currentBox = ""): Promise<string> {
     const found = await findDraftDocID();
     if (found) return found;
-    // 选定笔记本：用户设置 > 官方日记本判定（注入未完成的竞态兜底）> 当前笔记本
-    let box = commentBoxAnnoDraftNotebook.get();
+    const cur = currentBox || events.boxID;
+    // 选定笔记本：设置的那本还开着 → 它；已关闭/已删 → 当前文档所在笔记本并提示；没配 → 官方日记本判定
+    // （注入未完成的竞态兜底）；再落空 → 当前本
+    const configured = commentBoxAnnoDraftNotebook.get();
+    const books = configured ? await siyuan.lsNotebooks().catch(() => null) : null;
+    const pick = pickDraftBox(configured, cur, openBoxIDs(books));
+    if (pick.from === "current") {
+        const nameOf = (id: string) => books?.find((b) => b.id === id)?.name || id;
+        siyuan.pushMsg(tomatoI18n.草稿本已关闭改用当前本(nameOf(configured), nameOf(pick.box)));
+    }
+    let box = pick.box;
     if (!box) box = await resolveDailyNotebookID();
-    if (!box) box = events.boxID;
+    if (!box) box = cur;
     if (!box) return "";
     // 落点目录：最近日记的上月目录（缓存命中免 conf+SQL 两查；""=落本根）
     let home: string;
@@ -243,6 +286,7 @@ export async function ensureDraftDocID(): Promise<string> {
     }
     const docHPath = home ? `${home}/${DRAFT_DOC_TITLE}` : `/${DRAFT_DOC_TITLE}`;
     try {
+        draftDocErrorText = "";
         // 中间目录（如空月份）不存在则先造——3.8.9 结构化寻址适配（addr-adapt A 桶）：
         // 原「getIDsByHPath 探测 home + 缺则 createDocWithMd 补建」两级逻辑已搬进封装层
         // （createDocSmart 新通道 resolveParentChain 全段解析+逐级补建+同名认领），调用点
@@ -256,6 +300,8 @@ export async function ensureDraftDocID(): Promise<string> {
         return "";
     } catch (e) {
         console.warn("[tomato anno] create draft doc failed:", e);
+        // 带内核原话（DocCreateError.lastMsg，如「查询笔记本失败」）给弹窗的提示用
+        draftDocErrorText = e instanceof DocCreateError && e.lastMsg ? e.lastMsg : String((e as Error)?.message ?? e);
         cachedDraftHome = null;
         return "";
     }
@@ -268,8 +314,8 @@ export async function ensureDraftDocID(): Promise<string> {
  *  （PerformTransactions+FlushTxQueue 完才回包），blocktree/.sy 已就绪，getBlockKramdown/
  *  deleteBlock 等直读 API 消费方零等待。旧 350ms 步进轮询只为「以新鲜 sb id 作 protyle
  *  挂载锚」——挂载锚已换草稿文档 id（AnnoEdit.mountRich，索引早已就绪），等待窗口整个不再需要 */
-export async function newDraftBlock(text: string): Promise<string> {
-    const docID = await ensureDraftDocID();
+export async function newDraftBlock(text: string, currentBox = ""): Promise<string> {
+    const docID = await ensureDraftDocID(currentBox);
     if (!docID) return "";
     // 空种子用 ZWSP：内核对纯空内容（`{{{row\n\n}}}`）会退化成无子 sb（kramdown 读回空串，
     // 实验实锤），ZWSP 能落成「sb 内含可编辑空段」；落库侧由 stripDraftShell 剥首尾 ZWSP 兜底

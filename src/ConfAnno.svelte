@@ -8,9 +8,12 @@
         annoCollectAnchor,
         annoCollectColor,
         commentBoxAnnoBg,
+        commentBoxAnnoCardOpacity,
         commentBoxAnnoDraftNotebook,
+        commentBoxAnnoLeaderStyle,
         commentBoxAnnoLineType,
         commentBoxAnnoMarkStyle,
+        commentBoxAnnoNearby,
         commentBoxAnnoQuoteFontSize,
         commentBoxAnnoReplyFontSize,
         commentBoxAnnoUnderlineThickness,
@@ -22,8 +25,14 @@
         commentBoxAnnoViewFontSize,
         hiddenMenuItems,
     } from "./libs/stores";
+    // 引线样式哪一档生效（没激活 Pro 时直线、虚线都算弧线），和画层用的是同一个函数；
+    // 卡片不透明度的取值规矩（出界拉回、坏值用默认）也和画层共用
+    import { CARD_OPACITY_MAX, CARD_OPACITY_MIN, cardOpacityOf, effectiveLeaderStyle, type LeaderStyle } from "./libs/annoLayer";
+    import { siyuan } from "./libs/siyuanApi";
     import { CommentBox添加批注 } from "./CommentBox";
     import { tomatoI18n } from "./tomatoI18n";
+    // 皇冠标签：没激活 Pro 时画在收费项旁边，点了弹解锁框
+    import TomatoVIP from "./TomatoVIP.svelte";
     import { applyAnnoVisual } from "./Annotations";
     import HotkeyCap from "./HotkeyCap.svelte";
     import ConfHelpIcon from "./ConfHelpIcon.svelte";
@@ -34,6 +43,24 @@
         type ManagedMenuItem,
     } from "./libs/menuItemRegistry";
     import { menuKeyHidden, menuHiddenKeys } from "./libs/menuManager";
+
+    /** 激活态（IndexConf 传进来；验证结果回来之前可能先 false）：引线样式的直线、虚线要 Pro */
+    let { codeValid }: { codeValid: boolean } = $props();
+
+    // 引线样式三档（Pro，2026-12-02）：弧线免费，直线、虚线置灰带皇冠，没激活点了只提示（思维导线线型同款）。
+    // 选中态看「生效的那一档」：没激活时设置里存着直线也显示弧线选中，和画出来的一致
+    let leaderStyle: LeaderStyle = $derived(effectiveLeaderStyle($commentBoxAnnoLeaderStyle, codeValid));
+    function pickLeaderStyle(s: LeaderStyle) {
+        if (s !== "curve" && !codeValid) {
+            void siyuan.pushMsg(tomatoI18n.Pro功能尾注);
+            return;
+        }
+        commentBoxAnnoLeaderStyle.write(s);
+    }
+
+    // 卡片不透明度（%，2026-12-02 bear 定）：平时卡片和引线按这个值画，正文更突出；醒目时才完全不透明。
+    // 滑杆显示的值跟着 store 走（他端改了设置也会对上），拖的时候见下面的 oninput
+    let cardOpacity: number = $derived(cardOpacityOf($commentBoxAnnoCardOpacity));
 
     // 右键菜单项逐项显隐（□3 2026-09-04）：与 ConfGeneral 管理卡同款薄包装——三层合成
     // 判定与隐藏集变更在 menuItemRegistry 共享纯函数，勿在组件层复制；勾任一项自动开
@@ -134,6 +161,60 @@
                     {/each}
                 </select>
             </div>
+            <!-- 批注就近常显（2026-12-01，设计 docs/superpowers/specs/2026-12-01-anno-place-design.md「三」第 1 条）：
+                 开着时每条批注是一张小卡片就近排在空白处、引线连回原文（libs/annoLayer.ts）。开关一改即时生效：
+                 annoLayer 自己订阅这个 store，不走结构性重载；手机端无效 -->
+            <div>
+                <input
+                    type="checkbox"
+                    class="b3-switch"
+                    checked={$commentBoxAnnoNearby}
+                    onchange={(e) => commentBoxAnnoNearby.write(e.currentTarget.checked)}
+                />
+                {tomatoI18n.批注就近常显}
+            </div>
+            {#if $commentBoxAnnoNearby}
+                <!-- 引线样式（Pro，2026-12-02 bear 定「改颜色、引线样式挂 Pro」）：弧线免费，直线、虚线置灰带皇冠，
+                     没激活点了只提示（思维导线线型同款）。改了即时生效：annoLayer 自己订阅，只重画引线 -->
+                <div>
+                    {tomatoI18n.引线样式}
+                    <div class="tomato-chip-row">
+                        <button
+                            class="tomato-chip"
+                            class:tomato-chip--selected={leaderStyle === "curve"}
+                            onclick={() => pickLeaderStyle("curve")}>{tomatoI18n.引线弧线}</button
+                        >
+                        <button
+                            class="tomato-chip"
+                            class:tomato-chip--selected={leaderStyle === "straight"}
+                            class:tomato-chip--disabled={!codeValid}
+                            onclick={() => pickLeaderStyle("straight")}>{tomatoI18n.引线直线}<TomatoVIP {codeValid}></TomatoVIP></button
+                        >
+                        <button
+                            class="tomato-chip"
+                            class:tomato-chip--selected={leaderStyle === "dashed"}
+                            class:tomato-chip--disabled={!codeValid}
+                            onclick={() => pickLeaderStyle("dashed")}>{tomatoI18n.引线虚线}<TomatoVIP {codeValid}></TomatoVIP></button
+                        >
+                    </div>
+                </div>
+                <!-- 卡片不透明度（2026-12-02 bear 定「默认有一点透明，更突出原文；鼠标碰到的整组才完全不透明」）：
+                     拖的时候卡片和引线立刻跟着变（annoLayer 订阅同一个 store），松手落盘 -->
+                <div class="tomato-input-row">
+                    <input
+                        class="b3-slider tomato-anno-opacity-slider"
+                        type="range"
+                        min={CARD_OPACITY_MIN}
+                        max={CARD_OPACITY_MAX}
+                        step="5"
+                        value={cardOpacity}
+                        oninput={(e) => commentBoxAnnoCardOpacity.set(Number(e.currentTarget.value))}
+                        onchange={(e) => commentBoxAnnoCardOpacity.write(Number(e.currentTarget.value))}
+                    />
+                    <span class="tomato-bg-opacity-value">{cardOpacity}%</span>
+                    <span class="tomato-row-label">{tomatoI18n.卡片不透明度}</span>
+                </div>
+            {/if}
             <div>
                 <input type="checkbox" class="b3-switch" bind:checked={$annoAutoArchive} />
                 {tomatoI18n.自动归档到日记}

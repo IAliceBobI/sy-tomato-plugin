@@ -8,15 +8,22 @@
     import { popPosition } from "./libs/annoDom";
     import { commentBoxAnnoReplyFontSize, commentBoxAnnoViewFontSize } from "./libs/stores";
     import type { TomatoAnnotation } from "./libs/annotationsAttr";
+    import { ANNO_PALETTE, annoColorIndexOf, annoDotColor, annoStoredColor } from "./libs/annoColors";
+    import { vipVerified } from "./libs/user";
+    import { openUnlockDialog } from "./unlockDialog";
+    import { siyuan } from "./libs/siyuanApi";
     import { tomatoI18n } from "./tomatoI18n";
+    import TomatoVIP from "./TomatoVIP.svelte";
 
     interface Props {
         onEdit: (entry: TomatoAnnotation, anchor: HTMLElement) => void;
         onAsk: (entry: TomatoAnnotation, anchor: HTMLElement) => void;
         onDelete: (entry: TomatoAnnotation, anchor: HTMLElement) => void;
         onAppend: (entry: TomatoAnnotation, text: string, anchor: HTMLElement) => Promise<boolean>;
+        /** 改这条批注自己的颜色（Pro）：null＝默认色 */
+        onColor: (entry: TomatoAnnotation, color: string | null, anchor: HTMLElement) => Promise<boolean>;
     }
-    let { onEdit, onAsk, onDelete, onAppend }: Props = $props();
+    let { onEdit, onAsk, onDelete, onAppend, onColor }: Props = $props();
 
     let root: HTMLDivElement | undefined = $state();
     let placed = $state(false);
@@ -25,6 +32,9 @@
     let appending = $state(false);
     let replyText = $state("");
     let replyBusy = $state(false);
+    /** 色板开没开（foot 的色点按钮切换；换了一条批注的气泡就收起）；colorBusy＝正在写颜色 */
+    let paletteOpen = $state(false);
+    let colorBusy = $state(false);
     /** 查看态字号（陆杰 09-16「希望能调大」）：气泡 foot A−/A+ 就近调、write 记忆，面板同源跟随 */
     let viewFs = $state(Math.min(22, Math.max(12, commentBoxAnnoViewFontSize.get() || 13)));
     function bumpFs(delta: number) {
@@ -32,6 +42,26 @@
         if (next === viewFs) return;
         viewFs = next;
         commentBoxAnnoViewFontSize.write(next);
+    }
+
+    /** 聚焦那条批注在色板上的色号（0＝默认）：气泡头的小色块、色点按钮、色板的高亮都看它 */
+    const focusedColor = $derived(annoColorIndexOf(focusedEntry()?.color));
+
+    /** 色点（Pro）：没激活点了只提示＋弹解锁框，不写（置灰可点＋解释，思维导线实线同款）；激活了才真改 */
+    async function pickColor(n: number) {
+        const e = focusedEntry();
+        if (!e || !$annoPop || colorBusy) return;
+        if ($vipVerified !== true) {
+            void siyuan.pushMsg(tomatoI18n.需要Pro(tomatoI18n.批注颜色));
+            openUnlockDialog({ product: "tomato" });
+            return;
+        }
+        colorBusy = true;
+        try {
+            await onColor(e, annoStoredColor(n), $annoPop.anchor);
+        } finally {
+            colorBusy = false;
+        }
     }
 
     /** spec §5：绝对时间 MM-DD HH:mm，跨年补全年份，tabular-nums 由 CSS 管 */
@@ -54,9 +84,10 @@
         const key = s ? s.entries.map((e) => e.id).join(",") : null;
         if (key !== prevSessionKey && !replyBusy) {
             // 换了气泡会话（含收场 null 与 A→B 直切）：清追加草稿，防 A 的半截草稿
-            // 带进 B 的输入行错落；在途提交（replyBusy）不清防误杀
+            // 带进 B 的输入行错落；在途提交（replyBusy）不清防误杀。色板也收起
             appending = false;
             replyText = "";
+            paletteOpen = false;
         }
         prevSessionKey = key;
         if (!s || !root) return;
@@ -114,6 +145,7 @@
             role={$annoPop.mode === "view" ? "dialog" : "tooltip"}
             style:--tomato-anno-view-fs="{viewFs}px"
             style:--tomato-anno-reply-fs="{Math.min(20, Math.max(11, commentBoxAnnoReplyFontSize.get() || 12))}px"
+            style:--tomato-anno-color={annoDotColor(focusedColor)}
             bind:this={root}
         >
             {#if $annoPop.mode === "preview"}
@@ -180,7 +212,38 @@
                         </div>
                     </div>
                 {/if}
+                {#if paletteOpen}
+                    <!-- 色板（Pro）：默认＋七个思源内置色。没激活 Pro 时色点置灰、旁边带皇冠，点了只提示＋弹解锁框 -->
+                    <div class="tomato-anno-pop__palette" role="group" aria-label={tomatoI18n.批注颜色}>
+                        {#each ANNO_PALETTE as n (n)}
+                            <button
+                                class="tomato-anno-dot"
+                                class:is-on={focusedColor === n}
+                                class:is-locked={$vipVerified !== true}
+                                type="button"
+                                style:--tomato-anno-dot={annoDotColor(n)}
+                                aria-label={tomatoI18n.色板颜色名(n)}
+                                aria-pressed={focusedColor === n}
+                                disabled={colorBusy}
+                                onclick={() => void pickColor(n)}
+                            ></button>
+                        {/each}
+                        {#if $vipVerified !== true}
+                            <TomatoVIP codeValid={false} />
+                        {/if}
+                    </div>
+                {/if}
                 <div class="tomato-anno-pop__foot">
+                    <!-- 色点按钮：显示聚焦那条批注现在的颜色，点了展开/收起色板 -->
+                    <button
+                        class="tomato-anno-sw"
+                        type="button"
+                        class:is-active={paletteOpen}
+                        aria-label={tomatoI18n.批注颜色}
+                        aria-expanded={paletteOpen}
+                        style:--tomato-anno-dot={annoDotColor(focusedColor)}
+                        onclick={() => (paletteOpen = !paletteOpen)}
+                    ><span class="tomato-anno-sw__dot" aria-hidden="true"></span></button>
                     <span class="tomato-anno-fsgroup">
                         <button class="tomato-anno-fsbtn" type="button"
                             aria-label={tomatoI18n.减小字号}

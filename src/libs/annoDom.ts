@@ -15,6 +15,9 @@ export const ANNO_FRAG_FIRST = "tomato-anno-frag-first";
 export const ANNO_FRAG_MID = "tomato-anno-frag-mid";
 export const ANNO_FRAG_LAST = "tomato-anno-frag-last";
 
+/** 块级批注宿主块上的 class（Annotations 同步渲染时打；就近常显的画层靠它认出「鼠标在带块级批注的段落上」） */
+export const ANNO_BLOCK_CLASS = "tomato-anno-block";
+
 /** 块含无 sel 条目 ⇒ 是块级批注宿主，同步 .tomato-anno-block class（spec §6） */
 export function hasBlockLevelEntry(entries: TomatoAnnotation[]): boolean {
     return entries.some((e) => e.sel == null);

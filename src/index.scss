@@ -555,6 +555,9 @@ html[data-theme-mode="dark"] .toolbar__item.tomato-topbar-gear {
   --tomato-anno-bg: color-mix(in srgb, var(--b3-theme-secondary) 12%, transparent);
   --tomato-anno-bg-hover: rgba(255, 146, 0, 0.2);
   --tomato-anno-bg-hover: color-mix(in srgb, var(--b3-theme-secondary) 20%, transparent);
+  /* 醒目（碰到这条批注的卡片、引线，或标记本身；就近常显）：再深一档，亮 32%（暗 36%） */
+  --tomato-anno-bg-active: rgba(255, 146, 0, 0.32);
+  --tomato-anno-bg-active: color-mix(in srgb, var(--b3-theme-secondary) 32%, transparent);
 }
 
 /* 暗色主题（思源 loadAssets 权威判别 html[data-theme-mode]，不裸用 prefers-color-scheme）：
@@ -564,6 +567,8 @@ html[data-theme-mode="dark"] .protyle-wysiwyg {
   --tomato-anno-bg: color-mix(in srgb, var(--b3-theme-secondary) 15%, transparent);
   --tomato-anno-bg-hover: rgba(255, 146, 0, 0.24);
   --tomato-anno-bg-hover: color-mix(in srgb, var(--b3-theme-secondary) 24%, transparent);
+  --tomato-anno-bg-active: rgba(255, 146, 0, 0.36);
+  --tomato-anno-bg-active: color-mix(in srgb, var(--b3-theme-secondary) 36%, transparent);
 }
 
 /* 块级批注：左缘色条 + 全块下划线（宿主 class 由 Annotations 运行时同步，spec §6）。
@@ -601,8 +606,14 @@ html[data-theme-mode="dark"] .protyle-wysiwyg {
     width: 14px;
   }
 
-  &:hover::before {
+  /* 鼠标移上去，或者碰到了这条批注的卡片、引线（醒目，就近常显的画层打 --active）：色条加宽、下划线加粗一档 */
+  &:hover::before,
+  &.tomato-anno-block--active::before {
     width: 4px;
+  }
+
+  &.tomato-anno-block--active {
+    text-decoration-thickness: calc((var(--tomato-anno-underline-width, 2) + 1) * 1px);
   }
 }
 
@@ -619,14 +630,27 @@ html[data-theme-mode="dark"] .protyle-wysiwyg {
     text-decoration-thickness: calc(var(--tomato-anno-underline-width, 2) * 1px);
     text-underline-offset: var(--tomato-anno-underline-offset, 3px);
     text-decoration-skip-ink: none;
+    /* 微底色从这个标记自己的 --tomato-anno-color 派生：批注设了自己的颜色（Pro；libs/annoColors.ts 按批注 id
+       写的样式规则把 --tomato-anno-color 落到标记上），底色就是同一个色相；没设就是上面 .protyle-wysiwyg 的番茄橙。
+       比例和上面一样（亮 12%/20%，暗色见下方覆盖）。不支持 color-mix 的老内核这两行不生效，沿用上面落下来的
+       rgba 兜底：彩色批注的底色是橙的，下划线仍是对的 */
+    --tomato-anno-bg: color-mix(in srgb, var(--tomato-anno-color) 12%, transparent);
+    --tomato-anno-bg-hover: color-mix(in srgb, var(--tomato-anno-color) 20%, transparent);
+    --tomato-anno-bg-active: color-mix(in srgb, var(--tomato-anno-color) 32%, transparent);
     background-color: var(--tomato-anno-bg);
     border-radius: 2px;
     padding: 0 2px; /* 只留横向：纵向 padding 会在多行选区行间串色 */
     cursor: pointer;
-    transition: background-color 0.15s;
+    transition: background-color 0.15s, text-decoration-thickness 0.12s;
 
     &:hover {
       background-color: var(--tomato-anno-bg-hover);
+    }
+
+    /* 醒目（碰到这条批注的卡片、引线，或标记本身；就近常显的画层打 --active）：底色再深一档、下划线加粗一档 */
+    &.tomato-anno-mark--active {
+      background-color: var(--tomato-anno-bg-active);
+      text-decoration-thickness: calc((var(--tomato-anno-underline-width, 2) + 1) * 1px);
     }
   }
 
@@ -650,6 +674,168 @@ html[data-theme-mode="dark"] .protyle-wysiwyg {
   }
 }
 
+/* 暗色主题：标记自己的颜色派生的微底色也提一档（15%/24%，和上面 .protyle-wysiwyg 那组暗色覆盖同比例） */
+html[data-theme-mode="dark"] .protyle-wysiwyg div[custom-tomato-annotations] {
+  span[data-type~="a"][data-href^="#tomato-anno-"],
+  a[href^="#tomato-anno-"] {
+    --tomato-anno-bg: color-mix(in srgb, var(--tomato-anno-color) 15%, transparent);
+    --tomato-anno-bg-hover: color-mix(in srgb, var(--tomato-anno-color) 24%, transparent);
+    --tomato-anno-bg-active: color-mix(in srgb, var(--tomato-anno-color) 36%, transparent);
+  }
+}
+
+/* =====================================================================
+   番茄批注 · 就近常显（2026-12-01，设计 docs/superpowers/specs/2026-12-01-anno-place-design.md
+   「画层要守的页面约定」）。层挂在正文所在的 .protyle-content 下（绝对定位、内容坐标，随内容滚动、
+   滚动期零重算）；整层 pointer-events:none，卡片自己 auto。类名和数据属性实测脚本靠它读数，别改名。
+   卡片盒子：字号跟 --tomato-anno-note-fs（查看字号）、行高 1.5、上下内边距 6、边框 1——
+   libs/annoLayer.ts 排卡时按同一组数算高（CARD_PAD_Y/CARD_BORDER），改这里要同步改那里。
+   ===================================================================== */
+.tomato-anno-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  pointer-events: none;
+  z-index: 1; // 和思维导线层同档：压在正文上、在内核的菜单/气泡/块柄之下
+}
+
+.tomato-anno-leaders {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+/* 上层引线：醒目那条引线挪到这里（挪的是同一个 path），画在别的卡片上面——卡片 1、它 2、醒目的卡片 3 */
+.tomato-anno-leaders-top {
+  z-index: 2;
+}
+
+/* 引线：细线、和批注标记同色（这条批注自己设了颜色就用它的）、不带箭头 */
+path.tomato-anno-leader {
+  fill: none;
+  stroke: var(--tomato-anno-note-color, var(--b3-theme-secondary));
+  stroke-width: 1.2;
+  stroke-linecap: round;
+  pointer-events: none;
+  /* 平时按设置「卡片不透明度」画（annoLayer 写在层上的变量，和卡片同一个值），醒目时才是 1 */
+  opacity: var(--tomato-anno-note-opacity, 1);
+  transition: opacity 0.2s ease-out, stroke-width 0.12s ease-out;
+
+  /* 醒目：加粗、完全不透明（鼠标碰到这条批注的卡片、引线、正文标记任何一样）。写在 --faded 前面：真撞上了也是透明赢 */
+  &.tomato-anno-leader--active {
+    stroke-width: 2.4;
+    opacity: 1;
+  }
+
+  &.tomato-anno-leader--faded {
+    opacity: 0.12;
+  }
+
+  /* 虚线（Pro）：走的还是弧线的路径，这里把它断开（data-style＝生效的那一档，annoLayer 排卡时写的） */
+  &[data-style="dashed"] {
+    stroke-dasharray: 5 4;
+  }
+}
+
+.tomato-anno-note {
+  // 4 行截断：-webkit-box + line-clamp（别改成 flex，省略号会静默失效）
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+  box-sizing: border-box;
+  position: absolute;
+  z-index: 1;
+  padding: 6px 8px 6px 10px;
+  font-size: var(--tomato-anno-note-fs, 13px);
+  line-height: 1.5;
+  color: var(--b3-theme-on-surface);
+  background: var(--b3-theme-surface);
+  border: 1px solid var(--b3-border-color);
+  // 左边一条色条：这条批注自己的颜色（annoLayer 写在 --tomato-anno-note-color 上），缺省番茄橙
+  border-left: 3px solid var(--tomato-anno-note-color, var(--b3-theme-secondary));
+  border-radius: 6px;
+  box-shadow: var(--b3-dialog-shadow);
+  pointer-events: auto;
+  cursor: pointer;
+  /* 平时按设置「卡片不透明度」画（annoLayer 写在层上的变量），正文更突出；醒目、悬停时才是 1 */
+  opacity: var(--tomato-anno-note-opacity, 1);
+  transition: opacity 0.2s ease-out;
+
+  p {
+    margin: 0;
+  }
+
+  ul,
+  ol {
+    margin: 0;
+    padding-left: 1.2em;
+  }
+
+  &[data-place="overlay"] {
+    /* 叠放兜底：半透明压在字上（写在醒目、--faded 前面：同特异性后者赢）。封顶 86%——「卡片不透明度」
+       拉到 100 也不盖死底下的字（annoLayer 算好写在另一个变量上） */
+    opacity: var(--tomato-anno-overlay-opacity, 0.86);
+  }
+
+  /* 鼠标移上去，或者碰到了这条批注的引线、正文标记（醒目，annoLayer 打 --active）：变不透明、浮到最上层、
+     边框换成这条批注的颜色、在原地展开全文（不重新找位置） */
+  &:hover,
+  &.tomato-anno-note--active {
+    opacity: 1;
+    z-index: 3;
+    border-color: var(--tomato-anno-note-color, var(--b3-theme-secondary));
+  }
+
+  &[data-expand="down"]:hover,
+  &[data-expand="down"].tomato-anno-note--active {
+    height: auto !important; // 排卡时写了 inline 高度（4 行封顶），展开要放开
+    -webkit-line-clamp: unset;
+  }
+
+  &[data-expand="up"]:hover,
+  &[data-expand="up"].tomato-anno-note--active {
+    height: auto !important;
+    -webkit-line-clamp: unset;
+    top: auto !important;
+    bottom: var(--tomato-anno-note-bottom, auto) !important; // 底边钉住（排卡时写的：底边到层底的距离）
+  }
+
+  &.tomato-anno-note--faded {
+    /* 正在改这一块：淡到几乎看不见，鼠标能点到下面的字。写在醒目后面：真撞上了也是它赢 */
+    opacity: 0.12;
+    pointer-events: none;
+  }
+}
+
+/* 窗口变化的过程中：整层先淡出，稳定后找好位置再淡入。写在卡片规则之后、悬停态和醒目态也点名——
+   同特异性靠后者赢，不能让叠放的 0.86 和悬停、醒目的 1 把它顶掉 */
+.tomato-anno-layer--settling {
+  path.tomato-anno-leader,
+  .tomato-anno-note,
+  .tomato-anno-note:hover,
+  .tomato-anno-note--active {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
+/* 量高用的探针卡片：不截断、看不见、点不到，量完就摘 */
+.tomato-anno-note--measure {
+  display: block;
+  -webkit-line-clamp: unset;
+  visibility: hidden;
+  pointer-events: none;
+  left: -99999px !important;
+  top: 0 !important;
+  opacity: 0;
+}
+
 /* =====================================================================
    番茄批注 · 选区形态扩展（视觉稿 v2 · 2026-08-31，唯一事实源 spec §11）。
    拍板实装：马克笔=M1 斜角手涂带 / 花边框=F2 文字流蝴蝶 / 装饰串线型=圆点+圆圈；
@@ -663,7 +849,8 @@ html[data-tomato-anno-bg="off"] .protyle-wysiwyg div[custom-tomato-annotations] 
   a[href^="#tomato-anno-"] {
     background-color: transparent;
 
-    &:hover {
+    &:hover,
+    &.tomato-anno-mark--active {
       background-color: transparent;
     }
   }
@@ -697,7 +884,8 @@ html[data-tomato-anno-style="marker"] .protyle-wysiwyg div[custom-tomato-annotat
     background-repeat: no-repeat;
     border-radius: 0;
 
-    &:hover {
+    &:hover,
+    &.tomato-anno-mark--active {
       --tomato-anno-marker-band: var(--tomato-anno-marker-band-hover);
     }
   }
@@ -748,7 +936,8 @@ html[data-tomato-anno-style="frame"] .protyle-wysiwyg div[custom-tomato-annotati
     -webkit-box-decoration-break: clone;
     box-decoration-break: clone;
 
-    &:hover {
+    &:hover,
+    &.tomato-anno-mark--active {
       background-color: var(--tomato-anno-frame-bg-hover);
     }
 
@@ -1134,6 +1323,71 @@ html[data-tomato-anno-underline="ring-bead"] .protyle-wysiwyg {
   &.is-active {
     color: var(--b3-theme-primary);
     border-color: var(--b3-theme-primary);
+  }
+}
+
+/* 色板（Pro，2026-12-02）：foot 色点按钮点开的一排色点，颜色写在 --tomato-anno-dot 上（AnnoBubble.svelte） */
+.tomato-anno-pop__palette {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--b3-border-color);
+}
+
+.tomato-anno-dot {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  box-sizing: border-box;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  background: var(--tomato-anno-dot);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08); // 浅色主题下灰、黄褐这类色点和底分不开，垫一圈细边
+  cursor: pointer;
+  transition: transform 0.12s ease-out;
+
+  &:hover:not(:disabled) {
+    transform: scale(1.18);
+  }
+
+  &.is-on {
+    border-color: var(--b3-theme-primary); // 当前色：外圈主色描边
+  }
+
+  &.is-locked {
+    opacity: 0.45; // 没激活 Pro：置灰，可点（点了提示＋弹解锁框）
+  }
+
+  &:disabled {
+    cursor: default;
+  }
+}
+
+.tomato-anno-sw {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+
+  &:hover,
+  &.is-active {
+    border-color: var(--b3-theme-primary);
+  }
+
+  .tomato-anno-sw__dot {
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    background: var(--tomato-anno-dot);
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);
   }
 }
 

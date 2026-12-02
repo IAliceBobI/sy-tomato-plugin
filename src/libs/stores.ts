@@ -1070,6 +1070,18 @@ export const commentBoxAnnoViewFontSize = settingFactory("commentBoxAnnoViewFont
 // 侧边栏引文摘要各自独立可调（设置面板三档行），默认 12=现状基线零回归；范围 11~20（面板 select 档位）。
 export const commentBoxAnnoReplyFontSize = settingFactory("commentBoxAnnoReplyFontSize", 12, STORAGE_SETTINGS, null as TSK);
 export const commentBoxAnnoQuoteFontSize = settingFactory("commentBoxAnnoQuoteFontSize", 12, STORAGE_SETTINGS, null as TSK);
+// 批注「就近常显」（2026-12-01，设计 docs/superpowers/specs/2026-12-01-anno-place-design.md「三」第 1 条）：
+// 开着时每条批注是一张小卡片就近排在空白处、引线连回原文（libs/annoLayer.ts）。默认关；开关一改即时生效
+// （annoLayer 自己订阅本 store，不走结构性重载——别登记进 STRUCTURAL_KEYS）
+export const commentBoxAnnoNearby = settingFactory("commentBoxAnnoNearby", false, STORAGE_SETTINGS, null as TSK);
+// 就近常显的引线样式（Pro，2026-12-02 bear 定）：curve 弧线（默认、免费）、straight 直线、dashed 虚线（要激活 Pro）。
+// 没激活时存的是直线、虚线也画弧线（libs/annoLayer.ts 的 effectiveLeaderStyle）。改了即时生效（annoLayer 自己订阅，
+// 只重画引线不重排卡片——别登记进 STRUCTURAL_KEYS）
+export const commentBoxAnnoLeaderStyle = settingFactory("commentBoxAnnoLeaderStyle", "curve", STORAGE_SETTINGS, null as TSK);
+// 就近常显的卡片不透明度（%，2026-12-02 bear 定「默认有一点透明，更突出原文；鼠标碰到的整组才完全不透明」）：
+// 卡片和引线平时按它画，设置里是滑杆（30～100、每格 5，默认 80；取值规矩见 libs/annoLayer.ts 的 cardOpacityOf）。
+// 改了即时生效（annoLayer 自己订阅，只改层上的变量、不重排——别登记进 STRUCTURAL_KEYS）
+export const commentBoxAnnoCardOpacity = settingFactory("commentBoxAnnoCardOpacity", 80, STORAGE_SETTINGS, null as TSK);
 
 // ---------------
 

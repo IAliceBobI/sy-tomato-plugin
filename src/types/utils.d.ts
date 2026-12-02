@@ -501,6 +501,12 @@ type TomatoSettings = {
     commentBoxAnnoReplyFontSize: number,
     /** 查看态引文分档字号 px（侧边栏引文摘要，11~20，默认 12，陆杰 09-17） */
     commentBoxAnnoQuoteFontSize: number,
+    /** 批注「就近常显」：卡片就近排在空白处＋引线连回原文（2026-12-01，默认关，手机端无效） */
+    commentBoxAnnoNearby: boolean,
+    /** 就近常显的引线样式：curve 弧线（默认）｜straight 直线｜dashed 虚线（后两档 Pro，没激活画弧线） */
+    commentBoxAnnoLeaderStyle: string,
+    /** 就近常显的卡片不透明度（%）：卡片和引线平时按它画，醒目时才 100；滑杆 30～100，默认 80（2026-12-02） */
+    commentBoxAnnoCardOpacity: number,
     linkBoxAttrIconOnHide: boolean,
 };
 

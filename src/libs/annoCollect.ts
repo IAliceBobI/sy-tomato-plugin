@@ -10,7 +10,7 @@ import { fmtAnnoTime, mapLimit } from "./annoPanelList";
 import { siyuan } from "./utils";
 import { NewConfiguredLute } from "./globals";
 import { lastVerifyResult, isMe } from "./user";
-import { resolveDailyNotebookID, pickDailyNotebook } from "./annoDraft";
+import { liveBoxID, resolveDailyNotebookID, pickDailyNotebook } from "./annoDraft";
 import { events } from "./Events";
 import { tomatoI18n } from "../tomatoI18n";
 import { annoCollectScope, annoCollectDest, annoCollectTargetDoc, annoCollectAnchor, annoCollectColor, commentBoxAnnoDraftNotebook } from "./stores";
@@ -262,12 +262,19 @@ function plainListItems(items: { hostID: string; blockContent: string; entry: To
     return lines.length > 0 ? lines.join("\n") : null;
 }
 
-/** 「收集 → 当天日记」落本：用户设置（含启动注入的官方默认，initAnnoDraftNotebookDefault）
- *  > 官方判定；皆空返回 "" 报错指路——不兜底当前笔记本（静默落随手所在本太魔法；
- *  草稿链有第三档是草稿语义无感，收集是用户明确要「去日记」的动作）。
- *  与草稿链 ensureDraftDocID 前两档同序（annoDraft.ts）。 */
+/** 「收集 → 当天日记」落本（纯函数）：用户设置 > 官方判定；皆空返回 "" 报错指路——不兜底当前笔记本
+ *  （静默落随手所在本太魔法；草稿链有第三档是草稿语义无感，收集是用户明确要「去日记」的动作）。
+ *  传入的 configured 须已经过 resolveCollectBoxID 过滤（关了的不算）。 */
 export function dailyCollectBoxID(configured: string, officialResolved: string): string {
     return configured || officialResolved;
+}
+
+/** 收集落本取本（2026-12-01）：设置里指定的那本还开着才用它——关了/删了就当没配（liveBoxID），顺延到
+ *  官方日记本判定；再不行由调用方弹选择器问。以前是建不成日记才补救（findOrCreateDailyDoc 返回空），
+ *  自动收集不弹选择器、直接报「未找到日记笔记本」。与草稿链不同：收集不落当前笔记本。 */
+export async function resolveCollectBoxID(configured: string): Promise<string> {
+    const open = configured ? await siyuan.lsNotebooks(false).catch(() => null) : null;
+    return dailyCollectBoxID(liveBoxID(configured, open ? open.map((b) => b.id ?? "") : null), await resolveDailyNotebookID());
 }
 
 export function sectionHeadingMD(scopeName: string, md: string, attrValue: string): string {
@@ -782,7 +789,7 @@ export async function runCollect(input: CollectInput): Promise<void> {
             // 删光后收集仍要走空节清理（keepKeys 空=该 scope 旧节全删）——提前 return
             // 跳过 removeStaleSections 的话，已删批注会在日记节永久残留（review P1）
             if (dest === "daily") {
-                const box = dailyCollectBoxID(commentBoxAnnoDraftNotebook.get(), await resolveDailyNotebookID());
+                const box = await resolveCollectBoxID(commentBoxAnnoDraftNotebook.get());
                 if (box) await removeStaleSections(box, new Set<string>(), input.scopeDocID);
             }
             if (!input.auto) siyuan.pushMsg(tomatoI18n.未发现批注);
@@ -815,7 +822,7 @@ export async function runCollect(input: CollectInput): Promise<void> {
             return;
         }
         if (dest === "daily") {
-            let box = dailyCollectBoxID(commentBoxAnnoDraftNotebook.get(), await resolveDailyNotebookID());
+            let box = await resolveCollectBoxID(commentBoxAnnoDraftNotebook.get());
             if (!box && !input.auto) box = await pickDailyNotebook(); // □2 ③案：官方同款选择器续链
             if (!box) {
                 siyuan.pushMsg(tomatoI18n.未找到日记笔记本);
@@ -1014,7 +1021,7 @@ export async function collectSelected(items: SelectedItem[], dest: "daily" | "fi
         });
         const now = new Date();
         if (dest === "daily") {
-            let box = dailyCollectBoxID(commentBoxAnnoDraftNotebook.get(), await resolveDailyNotebookID());
+            let box = await resolveCollectBoxID(commentBoxAnnoDraftNotebook.get());
             if (!box) box = await pickDailyNotebook(); // □2 ③案：选择集链无 auto 语义，恒可弹
             if (!box) {
                 siyuan.pushMsg(tomatoI18n.未找到日记笔记本);

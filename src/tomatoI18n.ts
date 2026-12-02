@@ -523,6 +523,84 @@ export class TomatoI18n extends TomatoI18nABC {
             default: return "Off: hides the panel and entry points; existing annotation marks and their view bubbles stay in the document (click a mark to view or delete)";
         }
     }
+    /** 批注「就近常显」开关（2026-12-01，设计 docs/superpowers/specs/2026-12-01-anno-place-design.md「三」第 1 条）：
+     *  开着时每条批注是一张小卡片就近排在空白处、引线连回原文；手机端无效 */
+    public get 批注就近常显() {
+        switch (this.lang) {
+            case "zh_CN": return "批注就近常显（卡片排在空白处，引线连回原文）";
+            case "zh_CHT": return "批註就近常顯（卡片排在空白處，引線連回原文）";
+            case "ja_JP": return "注釈を近くに常時表示（カードを空白に並べ、線で原文につなぐ）";
+            case "en_US":
+            default: return "Show annotations beside the text (cards in nearby blank space, linked back by a line)";
+        }
+    }
+    // 批注自己的颜色（Pro，2026-12-02）：气泡 foot 的色点按钮和色板
+    public get 批注颜色() {
+        switch (this.lang) {
+            case "zh_CN": return "批注颜色";
+            case "zh_CHT": return "批註顏色";
+            case "ja_JP": return "注釈の色";
+            case "en_US":
+            default: return "Annotation color";
+        }
+    }
+    /** 色板上每个色点的名字，n 是 libs/annoColors.ts 的 ANNO_PALETTE 里的色号（0＝默认） */
+    public 色板颜色名(n: number) {
+        switch (this.lang) {
+            case "zh_CN": return { 0: "默认颜色", 1: "红", 3: "蓝", 4: "绿", 9: "品红", 10: "青", 12: "黄褐", 5: "灰" }[n] ?? "";
+            case "zh_CHT": return { 0: "預設顏色", 1: "紅", 3: "藍", 4: "綠", 9: "洋紅", 10: "青", 12: "黃褐", 5: "灰" }[n] ?? "";
+            case "ja_JP": return { 0: "デフォルト", 1: "赤", 3: "青", 4: "緑", 9: "マゼンタ", 10: "ティール", 12: "黄褐", 5: "グレー" }[n] ?? "";
+            case "en_US":
+            default: return { 0: "Default color", 1: "Red", 3: "Blue", 4: "Green", 9: "Magenta", 10: "Teal", 12: "Olive", 5: "Gray" }[n] ?? "";
+        }
+    }
+    // 就近常显的引线样式（Pro，2026-12-02）：弧线免费，直线、虚线要激活
+    public get 引线样式() {
+        switch (this.lang) {
+            case "zh_CN": return "引线样式";
+            case "zh_CHT": return "引線樣式";
+            case "ja_JP": return "引線のスタイル";
+            case "en_US":
+            default: return "Leader line style";
+        }
+    }
+    public get 引线弧线() {
+        switch (this.lang) {
+            case "zh_CN": return "弧线";
+            case "zh_CHT": return "弧線";
+            case "ja_JP": return "曲線";
+            case "en_US":
+            default: return "Curve";
+        }
+    }
+    public get 引线直线() {
+        switch (this.lang) {
+            case "zh_CN": return "直线";
+            case "zh_CHT": return "直線";
+            case "ja_JP": return "直線";
+            case "en_US":
+            default: return "Straight";
+        }
+    }
+    public get 引线虚线() {
+        switch (this.lang) {
+            case "zh_CN": return "虚线";
+            case "zh_CHT": return "虛線";
+            case "ja_JP": return "破線";
+            case "en_US":
+            default: return "Dashed";
+        }
+    }
+    // 就近常显的卡片不透明度（2026-12-02 bear 定）：平时卡片和引线按这个值画，醒目时才完全不透明
+    public get 卡片不透明度() {
+        switch (this.lang) {
+            case "zh_CN": return "卡片不透明度";
+            case "zh_CHT": return "卡片不透明度";
+            case "ja_JP": return "カードの不透明度";
+            case "en_US":
+            default: return "Card opacity";
+        }
+    }
     public get 形态下划线式() {
         switch (this.lang) {
             case "zh_CN": return "下划线式";
@@ -1214,6 +1292,27 @@ export class TomatoI18n extends TomatoI18nABC {
             case "ja_JP": return "注釈の読み込みに失敗しました";
             case "en_US":
             default: return "Failed to load annotation, please retry";
+        }
+    }
+    /** 草稿本顺延提示（2026-12-01）：设置里指定的草稿笔记本已关闭，这次改用当前文档所在的笔记本——
+     *  设置不动，只说一声。笔记本名是用户起的，原样带入 */
+    public 草稿本已关闭改用当前本(closedName: string, curName: string) {
+        switch (this.lang) {
+            case "zh_CN": return `批注草稿笔记本「${closedName}」已关闭，这次改用当前文档所在的笔记本「${curName}」；要换请到 设置 → 批注 → 草稿存放笔记本`;
+            case "zh_CHT": return `批註草稿筆記本「${closedName}」已關閉，這次改用目前文件所在的筆記本「${curName}」；要換請到 設定 → 批註 → 草稿存放筆記本`;
+            case "ja_JP": return `注釈の下書きノート「${closedName}」は閉じられています。今回は現在のドキュメントのノート「${curName}」を使います。変更は 設定 → 注釈 → 下書き保存ノート から`;
+            case "en_US":
+            default: return `Annotation draft notebook "${closedName}" is closed, so the current document's notebook "${curName}" is used this time; change it in Settings → Annotations → Draft notebook`;
+        }
+    }
+    /** 草稿文档建不成时的原因提示：reason 接内核原话（如「查询笔记本失败」），指路到设置 */
+    public 草稿文档建不成(reason: string) {
+        switch (this.lang) {
+            case "zh_CN": return `批注草稿文档建不成：${reason}。请到 设置 → 批注 → 草稿存放笔记本 换一个开着的笔记本`;
+            case "zh_CHT": return `批註草稿文件建不成：${reason}。請到 設定 → 批註 → 草稿存放筆記本 換一個開著的筆記本`;
+            case "ja_JP": return `注釈の下書きドキュメントを作成できません：${reason}。設定 → 注釈 → 下書き保存ノート で開いているノートを選び直してください`;
+            case "en_US":
+            default: return `Could not create the annotation draft document: ${reason}. Pick an open notebook in Settings → Annotations → Draft notebook`;
         }
     }
     public get 批注编辑器加载中() {

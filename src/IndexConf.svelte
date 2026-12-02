@@ -359,14 +359,14 @@
             {/each}
         </nav>
         <div class="tomato-nav-content">
-            <!-- 20 域组件渲染抽出 snippet 供两个分支复用（ConfAnno/ConfReader/ConfEditorTools/
+            <!-- 20 域组件渲染抽出 snippet 供两个分支复用（ConfReader/ConfEditorTools/
                  ConfAppearance/ConfFloatBall/ConfMiscDomain/ConfPrefix/ConfAgent/ConfGeneral 无 VIP 门控行不收 codeValid，
-                 其余域原样；ConfGeneral 杂项分家后无 VIP 行三期起加入此列） -->
+                 其余域原样；ConfGeneral 杂项分家后无 VIP 行三期起加入此列；ConfAnno 2026-12-02 起有引线样式的两档 Pro，收 codeValid） -->
             {#snippet domainCards(id: string)}
                 {#if id === "pomodoro"}
                     <ConfPomodoro {codeValid}></ConfPomodoro>
                 {:else if id === "anno"}
-                    <ConfAnno></ConfAnno>
+                    <ConfAnno {codeValid}></ConfAnno>
                 {:else if id === "link"}
                     <ConfLink {codeValid}></ConfLink>
                 {:else if id === "visual"}

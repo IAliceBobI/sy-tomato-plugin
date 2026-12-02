@@ -234,7 +234,9 @@
     /* 双类升权 (0,3,0) 防跨插件副本压制（□3 实证坑） */
     color: var(--b3-card-error-color);
 }
-.tomato-settings-dialog .settingBox .tomato-input-row > input.tomato-bg-opacity-slider {
+/* 滑杆行（番茄钟背景透明度、批注就近常显的卡片不透明度同款） */
+.tomato-settings-dialog .settingBox .tomato-input-row > input.tomato-bg-opacity-slider,
+.tomato-settings-dialog .settingBox .tomato-input-row > input.tomato-anno-opacity-slider {
     flex: 1 1 180px;
     min-width: 120px;
     accent-color: var(--b3-theme-primary); /* 原生轨道填充色随主题（webkit 造型见 _slider.scss） */

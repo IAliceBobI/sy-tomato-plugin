@@ -14,7 +14,7 @@
     import { confirm } from "siyuan";
     import { createProtyle } from "./libs/bkUtils";
     import { DestroyManager } from "./libs/destroyer";
-    import { deleteDraftBlock, ensureDraftDocID, newDraftBlock, readDraftDocText, readDraftText } from "./libs/annoDraft";
+    import { deleteDraftBlock, draftDocError, ensureDraftDocID, newDraftBlock, readDraftDocText, readDraftText } from "./libs/annoDraft";
     import { diagnoseAIAsync } from "./libs/openAI";
     import { events } from "./libs/Events";
     import { commentBoxAddFlashCard, commentBoxAnnoEditorFontSize, commentBoxAnnoEditorMode } from "./libs/stores";
@@ -123,7 +123,8 @@
         draftID = id;
         draftRef.id = id;
         if (!draftID || !editor) {
-            siyuan.pushMsg(tomatoI18n.批注加载失败);
+            // 草稿建不成时带上原因（如草稿本已关闭）：以前一律「请重试」，重试多少次都一样
+            siyuan.pushMsg(draftDocError() ? tomatoI18n.草稿文档建不成(draftDocError()) : tomatoI18n.批注加载失败);
             destroy();
             return;
         }
