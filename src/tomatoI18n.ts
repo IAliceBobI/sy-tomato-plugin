@@ -545,6 +545,44 @@ export class TomatoI18n extends TomatoI18nABC {
             default: return "Show annotations as plain text under each paragraph (the text makes room automatically)";
         }
     }
+    /** 批注「存成文档里的块」开关（2026-12-03 bear 定）：新建批注时在被批的段落后面落一个引述块 */
+    public get 批注存成文档里的块() {
+        switch (this.lang) {
+            case "zh_CN": return "批注存成文档里的块（能被引用、能互相链接）";
+            case "zh_CHT": return "批註存成文件裡的區塊（能被引用、能互相連結）";
+            case "ja_JP": return "注釈をドキュメント内のブロックにする（参照・相互リンク可能）";
+            case "en_US":
+            default: return "Save annotations as blocks in the document (referenceable and linkable)";
+        }
+    }
+    /** 开关下面的按钮：把当前文档里还没落块的批注逐条落成块 */
+    public get 当前文档里以前的批注转成块() {
+        switch (this.lang) {
+            case "zh_CN": return "把当前文档里以前的批注转成块";
+            case "zh_CHT": return "把目前文件裡以前的批註轉成區塊";
+            case "ja_JP": return "このドキュメント内の以前の注釈をブロックに変換";
+            case "en_US":
+            default: return "Turn earlier annotations in this document into blocks";
+        }
+    }
+    public 已转成块的批注数(n: number) {
+        switch (this.lang) {
+            case "zh_CN": return `已把 ${n} 条批注转成块`;
+            case "zh_CHT": return `已把 ${n} 條批註轉成區塊`;
+            case "ja_JP": return `${n} 件の注釈をブロックに変換しました`;
+            case "en_US":
+            default: return `Turned ${n} annotation${n === 1 ? "" : "s"} into blocks`;
+        }
+    }
+    public get 没有要转的批注() {
+        switch (this.lang) {
+            case "zh_CN": return "当前文档里没有要转的批注（已经是块的、正文是空的都不用转）";
+            case "zh_CHT": return "目前文件裡沒有要轉的批註（已經是區塊的、正文是空的都不用轉）";
+            case "ja_JP": return "変換する注釈はありません（すでにブロックのもの、本文が空のものは対象外です）";
+            case "en_US":
+            default: return "No annotations to convert here (ones that are already blocks, or have no text, are skipped)";
+        }
+    }
     // 批注自己的颜色（Pro，2026-12-02）：气泡 foot 的色点按钮和色板
     public get 批注颜色() {
         switch (this.lang) {

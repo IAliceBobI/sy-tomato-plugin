@@ -33,20 +33,23 @@ export async function removeRefs(domStr: string, refID: string, turn2href = true
     if (changed) await siyuan.updateBlocks([{ id, domStr: div.outerHTML }]);
 }
 
+/** ws-main 事务广播 → 操作列表。删除操作换成撤销列表里同位置的那条、动作名仍是 delete
+ *  （调用方靠这个拿到被删块删除前的 DOM）。
+ *  两条都是内核广播的原样，不就地改（2026-12-03）：同一条广播所有监听器共用一个对象，以前直接在
+ *  i.doOperations 上替换、还把撤销那条的 action 改成 delete，排在后面的监听器看到的就是脏数据——
+ *  退格删掉空引述块时编辑器发「挪子段 + 删容器」，两个列表并不逐项对应，替换后变成「删子段」，
+ *  批注块的监听器就认不出这次删除（tests/unit/blockUtilsDoOperations.test.ts 锁） */
 export function getDoOperations(detail: WsMain) {
     if (detail.cmd !== "transactions") return [];
     const transactions: gconst.TransactionData[] = detail.data as any;
     if (!Array.isArray(transactions)) return [];
     return transactions.flatMap(i => {
-        if (i.doOperations?.length > 0 && i.undoOperations?.length === i.doOperations?.length) {
-            i.doOperations.forEach((d, idx, arr) => {
-                if (d.action === "delete") {
-                    arr[idx] = i.undoOperations[idx]
-                    arr[idx].action = "delete"
-                }
-            })
+        const dos = i.doOperations ?? [];
+        if (dos.length > 0 && i.undoOperations?.length === dos.length) {
+            return dos.map((d, idx): gconst.DoOperation =>
+                d.action === "delete" ? { ...i.undoOperations[idx], action: "delete" } : d);
         }
-        return i.doOperations ?? [];
+        return dos;
     });
 }
 

@@ -531,6 +531,8 @@ const nonEmpty = (r: { width: number; height: number }) => r.width > EPS && r.he
  * 块级批注（没有 sel、没有标记）：整个块的字；同一个块上好几条块级批注各自一个锚（排卡时后面的让开前面的）。
  * 选区级批注在页面上一片标记都没有（标记写入失败、孤儿被回收、块没渲染出来）：不上锚点，id 记进 missing。
  * 孤儿标记（属性里没这条）不当锚点。
+ * 已经存成文档里的块的批注（条目带 bid）不上锚点：块本身就是它的正文，贴在段落下面，再画卡片就重了
+ * （批注存成块，2026-12-03 bear 定）。
  */
 export function collectAnnoAnchors(wysiwyg: HTMLElement, origin: Pt): { anchors: AnnoAnchor[]; missing: string[] } {
     interface Rec {
@@ -545,7 +547,7 @@ export function collectAnnoAnchors(wysiwyg: HTMLElement, origin: Pt): { anchors:
         const id = annoIdFromHref(span.getAttribute("data-href") ?? "");
         const holder = id ? span.closest(`div[${ANNOTATIONS_ATTR}]`) : null;
         const entry = id && holder ? findAnnotation(holder.getAttribute(ANNOTATIONS_ATTR), id) : undefined;
-        if (!id || !entry) return;
+        if (!id || !entry || entry.bid != null) return;
         const r = span.getBoundingClientRect();
         if (!nonEmpty(r)) return;
         let rec = byId.get(id);
@@ -557,6 +559,7 @@ export function collectAnnoAnchors(wysiwyg: HTMLElement, origin: Pt): { anchors:
     });
     wysiwyg.querySelectorAll(`div[${ANNOTATIONS_ATTR}]`).forEach((div) => {
         for (const entry of parseAnnotations(div.getAttribute(ANNOTATIONS_ATTR))) {
+            if (entry.bid != null) continue;
             if (entry.sel != null) {
                 if (!byId.has(entry.id)) missing.add(entry.id);
                 continue;

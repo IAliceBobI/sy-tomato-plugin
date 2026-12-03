@@ -18,8 +18,9 @@ function escapeRegExp(s: string): string {
 }
 
 const IAL_LINE_RE = /^\s*\{:\s.*\}$/;
-/** 行内 IAL 片段（列表项段落等形态：`- {: id="x" updated="y"}文本`）——须含 id="…" 才剥，防误吃正文 */
-const IAL_INLINE_RE = /\{:\s[^{}\n]*id="[^"]*"[^{}\n]*\}\s?/g;
+/** 行内 IAL 片段（列表项段落等形态：`- {: id="x" updated="y"}文本`）——须含 id="…" 才剥，防误吃正文。
+ *  导出给 annoBlock：把批注块的 kramdown 读回批注正文时同款剥 */
+export const IAL_INLINE_RE = /\{:\s[^{}\n]*id="[^"]*"[^{}\n]*\}\s?/g;
 const SB_OPEN_RE = /^\{\{\{(row|cols)\s*$/; // 用户可在草稿内切列布局（reasoning P2-6）
 
 /**

@@ -131,9 +131,11 @@ export function clipAnnoLine(text: string, max: number = ANNO_INLINE_MAX_CHARS):
  * 第一条带颜色的批注的颜色写在变量上，段落左缘的色条跟它。
  * 表格：带批注的是整张表这个块，规则落到含那个标记的单元格上（td/th；表格里带「可编辑」属性的是整张 table，
  * 单元格自己没有），每条批注各一条（同一个单元格里几条时只显示最后一条）；整段的块级批注在表格上没有落的地方，不显示。
+ * 已经存成文档里的块的批注（条目带 bid）不画：块本身就是它的正文、就在段落下面，再画就重了。
  */
-export function annoInlineRule(blockId: string, blockType: string | null | undefined, entries: readonly TomatoAnnotation[]): string {
+export function annoInlineRule(blockId: string, blockType: string | null | undefined, allEntries: readonly TomatoAnnotation[]): string {
     if (!SAFE_ID.test(blockId)) return "";
+    const entries = allEntries.filter((e) => e.bid == null);
     if (blockType === "NodeTable") {
         const rules: string[] = [];
         for (const e of entries) {

@@ -7,6 +7,8 @@
 // - append 同 id 幂等（跨块场景=多块各挂同 id，各块属性串独立）；update/remove 未命中返回原串
 // - 写入侧设防：非法条目/脏 patch 直接 throw（编程错误应炸不应静默产出 parse 即丢的坏串）
 // - patch.color 为 null = 删键（□4「恢复默认色」入口）；text/time 必填无删除语义不许 null
+// - bid（批注存成文档里的块，2026-12-03 bear 定）：批注正文落成段落下面的引述块，条目记 bid=那个块的 id。
+//   没有 bid=老形态照跑；bid 只收思源块 id 形态，patch.bid=null 删键
 import { newID } from "stonev5-utils";
 
 export const ANNOTATIONS_ATTR = "custom-tomato-annotations";
@@ -15,6 +17,15 @@ export const ANNO_TEXT_SOFT_LIMIT = 2000;
 /** □9 评论式追加软限（信号不拦截，对齐主文 2000 软限哲学）：单条 500 字 + 每批注 20 条 */
 export const ANNO_REPLY_TEXT_SOFT_LIMIT = 500;
 export const ANNO_REPLY_MAX_COUNT = 20;
+/** 批注块身上的两个属性：记的是哪条批注（值=批注 id）、贴的是哪段原文（值=宿主块 id） */
+export const ANNO_BLOCK_ID_ATTR = "custom-tomato-anno-id";
+export const ANNO_BLOCK_HOST_ATTR = "custom-tomato-anno-host";
+
+const BLOCK_ID_RE = /^\d{14}-[0-9a-z]{7}$/;
+/** 思源块 id 的形态；bid 的净化和写入校验共用 */
+export function isBlockId(s: unknown): s is string {
+    return typeof s === "string" && BLOCK_ID_RE.test(s);
+}
 
 /** □9 追加条目：思考路径时间线的一格（主 text=首条正文语义、主 time 不被追加刷新） */
 export interface AnnoReply {
@@ -34,9 +45,11 @@ export interface TomatoAnnotation {
     color?: string;
     /** □9 评论式追加时间线（无=旧形态照跑；sanitize 保证要么缺省要么非空净化数组） */
     replies?: AnnoReply[];
+    /** 批注块（段落下面那个引述块）的块 id；没有=批注只存在块属性里（老形态） */
+    bid?: string;
 }
 
-export type AnnotationPatch = { text?: string; color?: string | null; time?: number };
+export type AnnotationPatch = { text?: string; color?: string | null; time?: number; bid?: string | null };
 
 export function makeAnnotation(input: { text: string; sel?: { txt: string }; color?: string; id?: string }): TomatoAnnotation {
     // 可选 id 透传（□2 创建弹窗统一 AnnoEdit）：预生成 id 让「创建期 AI 对话缓存 key」与落库条目同源，
@@ -63,6 +76,9 @@ function sanitize(raw: unknown): TomatoAnnotation | null {
         delete e.sel;
     }
     if (typeof r.color !== "string") delete e.color;
+    // bid 只认思源块 id 形态（它会进块 id 选择器和 SQL，别的不收）
+    if (isBlockId(r.bid)) e.bid = r.bid;
+    else delete e.bid;
     // □9 replies 逐条净化：text 非 string/空串丢条、time 宽容 0；清空删键（不留 "[]" 壳）
     if (Array.isArray(r.replies)) {
         const rs: AnnoReply[] = [];
@@ -118,7 +134,8 @@ export function updateAnnotation(attr: string | null | undefined, id: string, pa
     if (patch.text !== undefined && typeof patch.text !== "string") throw new Error("updateAnnotation: patch.text 必须是 string");
     if (patch.time !== undefined && (typeof patch.time !== "number" || !Number.isFinite(patch.time))) throw new Error("updateAnnotation: patch.time 必须是有限数字");
     if (patch.color !== undefined && patch.color !== null && typeof patch.color !== "string") throw new Error("updateAnnotation: patch.color 必须是 string 或 null");
-    const hasChange = patch.text !== undefined || patch.color !== undefined || patch.time !== undefined;
+    if (patch.bid !== undefined && patch.bid !== null && !isBlockId(patch.bid)) throw new Error("updateAnnotation: patch.bid 必须是思源块 id 或 null");
+    const hasChange = patch.text !== undefined || patch.color !== undefined || patch.time !== undefined || patch.bid !== undefined;
     if (!hasChange) return attr ?? "";
     let hit = false;
     const next = parseAnnotations(attr).map((e) => {
@@ -129,6 +146,8 @@ export function updateAnnotation(attr: string | null | undefined, id: string, pa
         if (patch.color === null) delete c.color;
         else if (patch.color !== undefined) c.color = patch.color;
         if (patch.time !== undefined) c.time = patch.time;
+        if (patch.bid === null) delete c.bid;
+        else if (patch.bid !== undefined && c.bid !== patch.bid) c.bid = patch.bid;
         return c;
     });
     if (!hit) return attr ?? "";

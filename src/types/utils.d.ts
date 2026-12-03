@@ -509,6 +509,8 @@ type TomatoSettings = {
     commentBoxAnnoCardOpacity: number,
     /** 批注「显示在段落下面」：批注用纯文字显示在段落下面、正文让位；和就近常显二选一（2026-12-03，默认关） */
     commentBoxAnnoBelow: boolean,
+    /** 批注「存成文档里的块」：新建批注时在段落后面落一个引述块，块和记录两头跟着变（2026-12-03，默认关） */
+    commentBoxAnnoBlock: boolean,
     linkBoxAttrIconOnHide: boolean,
 };
 

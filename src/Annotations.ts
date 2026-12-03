@@ -21,6 +21,7 @@ import {
     annoAutoArchive,
     commentBoxAddFlashCard,
     commentBoxAnnoBg,
+    commentBoxAnnoBlock,
     commentBoxAnnoEditorMode,
     commentBoxAnnoLineType,
     commentBoxAnnoMarkStyle,
@@ -36,6 +37,7 @@ import {
     appendReply,
     clipAnnoSelText,
     findAnnotation,
+    isBlockId,
     isOverLimit,
     isReplyOverLimit,
     makeAnnotation,
@@ -45,6 +47,19 @@ import {
 } from "./libs/annotationsAttr";
 import { ANNO_BLOCK_CLASS, ANNO_SPAN_SEL, annoIdFromHref, blockSubRanges, hasBlockLevelEntry, markAnnoFragments, type BlockSubRange } from "./libs/annoDom";
 import { stripAllAnnoLinks, stripAnnoLinks } from "./libs/annoKramdown";
+import { sameAnnoText } from "./libs/annoBlock";
+import {
+    bindAnnoBlockSync,
+    holderIdsOf,
+    insertAnnoBlock,
+    readAnnoBlockText,
+    removeAnnoBlock,
+    resetAnnoBlockSync,
+    scanAnnoBlocks,
+    watchAnnoBlocks,
+    writeAnnoBlock,
+    writeBid,
+} from "./libs/annoBlockSync";
 import {
     buildAnnoNoteBlockMD,
     buildAnnoNoteContent,
@@ -55,6 +70,7 @@ import { newDraftBlock, sweepDraftDoc } from "./libs/annoDraft";
 import { runCollect } from "./libs/annoCollect";
 import { clearChat } from "./libs/annoChat";
 import { annoPop } from "./libs/annoPop";
+import type { BaseTomatoPlugin } from "./libs/BaseTomatoPlugin";
 import { ANNO_LAYER_CLASS, annoLayer } from "./libs/annoLayer";
 import { annoInline } from "./libs/annoInline";
 import { registerAnnoColors, resetAnnoColors } from "./libs/annoColors";
@@ -100,6 +116,8 @@ class Annotations {
     /** openEdit 进行中标志（reasoning P1-1）：b3-dialog--open 守卫对刚建的弹窗有 50ms 盲区、
      *  且取数链有多个 await——双击「问 AI」/「编辑」会叠出两个弹窗；flag 填补 await 窗口 */
     private editOpening = false;
+    /** 批注块事务监听的解绑函数（批注存成文档里的块；cleanup 里调，reload 路径旧代自己摘监听） */
+    private unbindBlockSync: (() => void) | null = null;
 
     private enqueue<T>(job: () => Promise<T>): Promise<T> {
         const run = this.writeChain.catch(() => { /* 前序失败不阻断后序 */ }).then(job);
@@ -107,7 +125,7 @@ class Annotations {
         return run;
     }
 
-    onload(plugin?: { eventBus: { on: (name: string, cb: (e: { detail: { message: string; target: Element } }) => void) => void } }) {
+    onload(plugin?: Pick<BaseTomatoPlugin, "eventBus">) {
         if (this.cleanup) return; // 防重复装载
         // □4 草稿清扫：清崩溃/中断残留草稿块（只清不建，未用过批注的用户零打扰；容忍重入）
         void sweepDraftDoc();
@@ -270,6 +288,8 @@ class Annotations {
             }
             annoPop.set(null);
             this.popMode = null;
+            this.unbindBlockSync?.(); // 批注块的事务监听（reload=新代模块加载时旧代在这里自己摘）
+            this.unbindBlockSync = null;
         };
         (globalThis as any)[CLEANUP_REG] = this.cleanup;
         // 批注「就近常显」画层（设计 docs/superpowers/specs/2026-12-01-anno-place-design.md「三」第 5 条：装载处
@@ -277,6 +297,14 @@ class Annotations {
         annoLayer.onload();
         // 批注「显示在段落下面」（纯文字）：开关 commentBoxAnnoBelow 开着才出，开关一改即时生效（annoInline 自己订阅）
         annoInline.onload();
+        // 批注存成文档里的块（2026-12-03 bear 定）：用户直接在块里改字/续写 → 记录跟着变；直接把块删了 → 这条批注
+        // 一起删。不管开关开没开都挂——关掉之前落的块照旧是批注。写回排进同一条写链（见 enqueue）
+        if (plugin) {
+            this.unbindBlockSync = bindAnnoBlockSync(plugin.eventBus, {
+                onTextChanged: (annoId) => this.refreshAfterBlockChange(annoId),
+                onRemoved: (annoId) => this.removeAfterBlockGone(annoId),
+            }, { serialize: <T>(job: () => Promise<T>) => this.enqueue(job) });
+        }
     }
 
     private ensureBubble: () => void = () => { };
@@ -288,6 +316,7 @@ class Annotations {
         (globalThis as any)[CLEANUP_REG] = null;
         annoLayer.unload(); // 就近常显的层、监听、计时器一并清掉
         annoInline.unload(); // 段落下面的批注行：规则、样式表、监听一并清掉
+        resetAnnoBlockSync(); // 批注块的索引、回声记录、没到点的计时器一并清掉（监听本体 cleanup 里已摘）
         resetAnnoColors(); // 批注颜色的样式规则（旧代的样式表：新一代首次登记时按 id 摘掉重建）
     }
 
@@ -492,12 +521,37 @@ class Annotations {
                 siyuan.addRiffCards(ids);
             }
         }
+        // 4.5 批注存成文档里的块（2026-12-03 bear 定）：开关开着、正文不空 → 贴着选区最后一个段落落一个引述块，
+        //      块 id 记回所有宿主的记录。落在建闪卡块之后（同一个位置连插两块，新的排前面），文档里的顺序
+        //      才是「原文 → 批注块 → 闪卡块」。落不成只是这条批注没有块，照老形态走
+        await this.attachBlock(entry, ids, parseAnnotations(ops[ops.length - 1].attrs[ANNOTATIONS_ATTR]));
         // 5. 软限信号（不拦截）
         if (isOverLimit(text)) siyuan.pushMsg(`${tomatoI18n.批注超过软限} ${ANNO_TEXT_SOFT_LIMIT}`);
         if (markFail) siyuan.pushMsg(tomatoI18n.标记写入失败批注已保存);
         // 6. 自动归档（annoAutoArchive 开）：落库成功即触发，草稿期/问 AI 流程不经过此处
         this.fireAutoArchive(ids[0]);
         return true;
+    }
+
+    /** 新建批注后给它落块（开关 commentBoxAnnoBlock 开着才来）：插在选区最后一个段落后面，
+     *  块 id 记回所有宿主的记录。siblings=最后一个宿主身上已有的批注（它们的块 id 用来找队尾，
+     *  同一段落的多条按写的先后排）。记不上就把刚落的块收回去——不留「块在文档里、记录不认它」的半截 */
+    private async attachBlock(entry: TomatoAnnotation, hostIds: string[], siblings: TomatoAnnotation[]): Promise<void> {
+        if (!commentBoxAnnoBlock.get()) return;
+        const hostId = hostIds[hostIds.length - 1];
+        const bid = await insertAnnoBlock(entry.text, entry.id, hostId, siblings.map((e) => e.bid ?? "").filter(isBlockId));
+        if (!bid) {
+            debugLog("anno_block", `no block anno=${entry.id} host=${hostId}（正文是空的，或内核不收）`, "anno");
+            return;
+        }
+        if (!(await writeBid(hostIds, entry.id, bid))) {
+            debugLog("anno_block", `bid not saved, block taken back anno=${entry.id} block=${bid}`, "anno");
+            await removeAnnoBlock(bid);
+            return;
+        }
+        debugLog("anno_block", `attached anno=${entry.id} block=${bid} host=${hostId}`, "anno");
+        // 宿主身上的属性串 writeBid 已经刷了；再过一遍 class（段落下面的行、就近常显的卡片从此不画这条）
+        hostIds.forEach((id) => this.divsById(id).forEach((div) => this.syncDiv(div)));
     }
 
     // ---------- 编辑/删除链路（□4） ----------
@@ -507,26 +561,6 @@ class Annotations {
     private divsById(id: string): HTMLElement[] {
         if (!id) return [];
         return [...document.querySelectorAll(`div[data-node-id="${id}"]`)] as HTMLElement[];
-    }
-
-    /** 条目宿主块定位：DOM 全扫（新鲜数据无索引延迟）∪ SQL 兜虚拟滚动未渲染块（老数据索引已就绪） */
-    private async holderIdsFor(annoId: string): Promise<string[]> {
-        const ids = new Set<string>();
-        document.querySelectorAll(`div[${ANNOTATIONS_ATTR}]`).forEach((div) => {
-            if (findAnnotation((div as HTMLElement).getAttribute(ANNOTATIONS_ATTR), annoId)) {
-                const id = getAttribute(div as HTMLElement, "data-node-id");
-                if (id) ids.add(id);
-            }
-        });
-        try {
-            // annoId 为 newID() 产物（"ID"+uuid hex，字符集 [0-9a-zA-Z]），无引号/百分号注入面；
-            // 不出现在 ial 其他位置（sel 快照含此串概率≈0）
-            const rows = await siyuan.sql(
-                `select id from blocks where ial like '%custom-tomato-annotations%' and ial like '%${annoId}%' limit 10000`,
-            );
-            rows?.forEach((r: { id?: string }) => r?.id && ids.add(r.id));
-        } catch { /* DOM 侧兜底 */ }
-        return [...ids];
     }
 
     /** 气泡「编辑」/「问 AI」→ 编辑弹窗（内嵌 Protyle 草稿块，mini-spec「编辑」节；重开回填=续写上条）。
@@ -555,6 +589,9 @@ class Annotations {
                     return "";
                 }
             };
+            // 这条批注有块（存成文档里的块）：块才是用户眼前的正文。块里的和记录里的对不上（监听没赶上的改动），
+            // 弹窗里填块里的；一样就照记录填
+            const inBlock = entry.bid ? await readAnnoBlockText(entry.bid) : null;
             const [source, ctxExtra] = await Promise.all([fetchSource(), this.chatContextExtra(anchor)]);
             const id = newID();
             const dm = new DestroyManager();
@@ -584,7 +621,7 @@ class Annotations {
                     hostID,
                     source,
                     selText: entry.sel?.txt ?? "",
-                    initialText: entry.text,
+                    initialText: inBlock != null && !sameAnnoText(inBlock, entry.text) ? inBlock : entry.text,
                     replies: entry.replies ?? [],
                     autoChat: !!opts?.autoChat,
                     ...ctxExtra,
@@ -649,7 +686,7 @@ class Annotations {
     /** 编辑保存：所有宿主块同步 updateAnnotation（time 显式刷新为保存时刻——批注按日期
      *  归档的搬家依据，同次保存所有副本同值）→ 读回验证 → 刷新 DOM/气泡 */
     private async doEditSave(annoId: string, text: string): Promise<boolean> {
-        const ids = await this.holderIdsFor(annoId);
+        const ids = await holderIdsOf(annoId);
         if (ids.length === 0) {
             siyuan.pushMsg(tomatoI18n.批注已被删除); // 条目已被他端删除（reasoning P2-7 独立文案，勿误导成网络失败）
             return false;
@@ -689,6 +726,11 @@ class Annotations {
                 this.syncDiv(div);
             });
         });
+        // 这条批注有块（存成文档里的块）：块里的正文跟着换。块写不进去不否决保存——记录已经是新的，只留痕
+        const blockId = findAnnotation(ops[0].attrs[ANNOTATIONS_ATTR], annoId)?.bid;
+        if (blockId && !(await writeAnnoBlock(blockId, text))) {
+            debugLog("anno_block", `block not updated anno=${annoId} block=${blockId}`, "anno");
+        }
         refreshAnnoNoteCards(annoId); // 编辑器内 anno-note 卡面正文就地跟最新（免 reload）
         // 气泡重开由 openEdit 的 onSave 包装层延迟驱动（弹窗销毁期事件防误关）
         if (isOverLimit(text)) siyuan.pushMsg(`${tomatoI18n.批注超过软限} ${ANNO_TEXT_SOFT_LIMIT}`);
@@ -710,7 +752,7 @@ class Annotations {
             siyuan.pushMsg(tomatoI18n.文档只读);
             return false;
         }
-        const ids = await this.holderIdsFor(annoId);
+        const ids = await holderIdsOf(annoId);
         if (ids.length === 0) {
             siyuan.pushMsg(tomatoI18n.批注已被删除);
             return false;
@@ -755,13 +797,13 @@ class Annotations {
      *  主 text/主 time 不动（归档天不漂移）；软限信号不拦截；成功后重开查看气泡（新代 entries
      *  触发 {#key} 重渲染=时间线即现）+ 刷新编辑器内引用该批注的 anno-note 卡面 */
     private async doAppendReply(entry: TomatoAnnotation, text: string, anchor: HTMLElement): Promise<boolean> {
-        const ids0 = await this.holderIdsFor(entry.id);
+        const ids0 = await holderIdsOf(entry.id);
         if (ids0.length === 0) {
             siyuan.pushMsg(tomatoI18n.批注已被删除); // 气泡在场=宿主 div 应在 DOM，空集≈他端已删
             return false;
         }
         let ids = ids0;
-        // 先读现值再定宿主集（reasoning P1-2）：holderIdsFor=DOM∪SQL 两路都可能带 stale 宿主
+        // 先读现值再定宿主集（reasoning P1-2）：holderIdsOf=DOM∪SQL 两路都可能带 stale 宿主
         // （ws 回声未到/SQL ial 索引分钟级陈旧），混入会把已成功的写入误报失败——重试再追加
         // 同文=真宿主重复 replies（追加式不幂等，与 doEditSave 覆盖式后果不同）
         let cur: { [id: string]: Record<string, string> } | null = null;
@@ -836,6 +878,39 @@ class Annotations {
         });
     }
 
+    /** 批注块被用户直接删了（annoBlockSync 等一拍核实过块真不在了）：这条批注整个删掉——
+     *  摘正文标记、删记录。找不到条目=早就删过了，不动。删记录走写链（和气泡里的保存排队） */
+    private async removeAfterBlockGone(annoId: string): Promise<void> {
+        const ids = await holderIdsOf(annoId);
+        let attrs: { [id: string]: Record<string, string> } | null = null;
+        try {
+            attrs = ids.length > 0 ? await siyuan.batchGetBlockAttrs(ids) : null;
+        } catch { /* 读不到就当已经删过 */ }
+        const entry = ids.map((id) => findAnnotation(attrs?.[id]?.[ANNOTATIONS_ATTR], annoId)).find((e) => e != null);
+        debugLog("anno_block", `block gone anno=${annoId} holders=${ids.length} entry=${entry != null}`, "anno");
+        if (!entry) return;
+        await this.enqueue(() => this.doRemove(entry, { blockGone: true }));
+    }
+
+    /** 块里的正文换了、所有宿主的记录也跟着换好了（annoBlockSync 写回的）：把页面上的属性串刷成记录里的，
+     *  标记、就近常显的卡片、段落下面的行重画一遍；编辑器里的批注卡面跟着换 */
+    private async refreshAfterBlockChange(annoId: string): Promise<void> {
+        const ids = await holderIdsOf(annoId);
+        if (ids.length === 0) return;
+        let attrs: { [id: string]: Record<string, string> } | null = null;
+        try {
+            attrs = await siyuan.batchGetBlockAttrs(ids);
+        } catch { /* 读不到：内核的广播回来还会再刷一遍 */ }
+        ids.forEach((id) => {
+            this.divsById(id).forEach((div) => {
+                const v = attrs?.[id]?.[ANNOTATIONS_ATTR];
+                if (v != null) setAttribute(div, ANNOTATIONS_ATTR, v);
+                this.syncDiv(div);
+            });
+        });
+        refreshAnnoNoteCards(annoId);
+    }
+
     /** 解除块内某 href 的锚点 span（原地 unwrap 文本保留）；供删除链与孤儿回收共用（reasoning P1-2 抽取） */
     private unwrapAnnoSpans(div: HTMLElement, href: string) {
         div.querySelectorAll(ANNO_SPAN_SEL).forEach((span) => {
@@ -860,10 +935,11 @@ class Annotations {
         });
     }
 
-    /** 删除单条：摘锚点标记（updateBlock 内容+现 IAL 写回，防洗属性）→ 删属性条目 → DOM 刷新（跨块同步） */
-    private async doRemove(entry: TomatoAnnotation) {
+    /** 删除单条：摘锚点标记（updateBlock 内容+现 IAL 写回，防洗属性）→ 删属性条目 → DOM 刷新（跨块同步）。
+     *  blockGone=这条路是「批注块先被用户删了」才走过来的，块不用再删 */
+    private async doRemove(entry: TomatoAnnotation, opts?: { blockGone?: boolean }) {
         this.hidePop();
-        const ids = await this.holderIdsFor(entry.id);
+        const ids = await holderIdsOf(entry.id);
         if (ids.length === 0) return; // 已被他端删除，静默幂等
         const href = ANNO_HREF_PREFIX + entry.id;
         // 1. 摘标记（仅选区级有 span；□3 实测：updateBlock 裸 kramdown 会整段洗块属性——必须带取回的 IAL 写回）
@@ -924,6 +1000,9 @@ class Annotations {
             || !parseAnnotations(after![id]?.[ANNOTATIONS_ATTR]).some((e) => e.id === entry.id));
         if (!gone) siyuan.pushMsg(tomatoI18n.批注删除失败);
         else {
+            // 这条批注有块（存成文档里的块）：块一起删。记录删成功了才删——记录没删掉时块留着，
+            // 省得落成「块没了、记录还在」，用户重试删除时块跟着一起走
+            if (entry.bid && !opts?.blockGone) await removeAnnoBlock(entry.bid);
             clearChat(entry.id); // □8 删除成功清 AI 对话缓存（生命周期与批注绑定，拍板）
             this.fireAutoArchive(ids[0]); // 删除同样触发归档重算，否则日记节残留已删批注（review P1）
         }
@@ -951,6 +1030,7 @@ class Annotations {
         markAnnoFragments(div); // 拆段归一：块内同批注碎片收帽拼缝（陆杰 09-16）
         registerAnnoColors(getAttribute(div, "data-node-id") ?? "", entries); // 设了自己颜色的批注：正文标记跟色
         annoInline.syncBlock(div); // 段落下面的批注行（开关开着才登记规则）
+        watchAnnoBlocks(div); // 这条批注已经落成块了的：把块盯上（用户直接改块、删块时记录跟着动）
     }
 
     private syncClasses(protyle: IProtyle) {
@@ -958,6 +1038,7 @@ class Annotations {
         protyle.element.querySelectorAll(`div[${ANNOTATIONS_ATTR}]`).forEach((div) => {
             this.syncDiv(div as HTMLElement);
         });
+        scanAnnoBlocks(protyle.element); // 文档加载完、切换页签之后：页面上的批注块连同里面的段都盯上
     }
 
     private syncAll() {
