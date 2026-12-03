@@ -3,7 +3,7 @@ import { mount, unmount } from "svelte";
 import { mindWireBlockWire, mindWireCheckbox, mindWireColorfull, mindWireDocMenu, mindWireDynamicLine, mindWireEnable, mindWireGlobalMenu, mindWireHoverBar, mindWireLine, mindWireStarRefOnly, mindWireWidth, mindWireWordWire, } from "./libs/stores";
 import { BaseTomatoPlugin } from "./libs/BaseTomatoPlugin";
 import { events, EventType } from "./libs/Events";
-import { getAttribute, getID, isEditor, isPopoverUI, normalizeWordRange, popoverEditors, selectionBlankSide, siyuan } from "./libs/utils";
+import { dialogSearchEditors, getAttribute, getID, isEditor, isPopoverUI, isSearchUI, normalizeWordRange, popoverEditors, selectionBlankSide, siyuan } from "./libs/utils";
 import { murmurHash3 } from "./libs/hash";
 import { winHotkey } from "./libs/winHotkey";
 import { gatedAddCommand } from "./libs/cmdGate";
@@ -121,10 +121,10 @@ interface WireLayer {
     rafId: number;
     /** 亮着的线暂时挪进去的分组（topGroupOf）；重画清空 svg 之后它是废的，要重新建 */
     top: Element | null;
-    /** 只画不写：浮窗里的编辑器（isPopoverUI）。它加载的常常只是文档的一部分，照着页面上有什么去清理线、接着做
-     *  升级、接回离开的节点，都会把没显示出来的那一头当成没了——这些自动的写一概不跑。当初不在这种副本里画线
-     *  （评审 P1-2）防的就是这个；现在放进来画，靠这个标记守住。用户自己在线上点小条改颜色、开关箭头是明着点的，
-     *  照常生效，不归它管 */
+    /** 只画不写：副本里的编辑器（浮窗面板里的、搜索预览里的，见 isCopyEditor）。它加载的常常只是文档的一部分，照着页面上
+     *  有什么去清理线、接着做升级、接回离开的节点，都会把没显示出来的那一头当成没了——这些自动的写一概不跑。当初不在
+     *  这种副本里画线（评审 P1-2）防的就是这个；现在放进来画，靠这个标记守住。用户自己在线上点小条改颜色、开关箭头是
+     *  明着点的，照常生效，不归它管 */
     readOnly: boolean;
 }
 
@@ -135,7 +135,8 @@ interface StubRec {
     chips: [HTMLButtonElement, HTMLButtonElement];
 }
 
-/** key = protyle.element（每编辑器一份层；isEditor 守卫下反链/搜索副本不进表；浮窗里的编辑器进表，见 watchPopovers） */
+/** key = protyle.element（每编辑器一份层）。正文的编辑器过 isEditor 守卫进表，数据库单元格那种副本不进；浮窗面板里的
+ *  编辑器靠盯面板进表（见 watchPopovers），搜索预览里的靠事件进表（见 isCopyEditor） */
 const wireLayers = new Map<HTMLElement, WireLayer>();
 
 /** 浮窗面板的监视器（见 watchPopovers）：插件卸载时停 */
@@ -152,6 +153,16 @@ function scrollerOf(protyle: IProtyle): HTMLElement | null {
     if (!el) return null;
     return (el.querySelector(".protyle-content") as HTMLElement)
         ?? (protyle?.wysiwyg?.element?.parentElement ?? null);
+}
+
+/** 副本里的编辑器：浮窗面板里的（isPopoverUI）、搜索预览里的（isSearchUI）。只画不写，见 WireLayer.readOnly。
+ *  搜索预览是思源搜索窗下半部分另起的一份编辑器（app/src/search/util.ts 的 getArticle 只取命中那一块附近的几块）：
+ *  根元素 id=searchPreview，没有 data-id，也不在 .block__popover 里，isEditor 和盯浮窗那条路都认不出它（流动兔
+ *  2026-12-02 反馈：搜索框里线上的词带着圆点、没有线）。它每回加载完，思源照常派「文档加载好」的事件，所以事件那条路
+ *  放行就接得上，不用另外去盯 */
+function isCopyEditor(protyle: IProtyle) {
+    const p = { protyle } as Protyle;
+    return isPopoverUI(p) || isSearchUI(p);
 }
 
 function clearAnchors(element: HTMLElement) {
@@ -249,7 +260,7 @@ function ensureLayer(protyle: IProtyle): WireLayer | null {
     if (getComputedStyle(scroller).position === "static") scroller.style.position = "relative";
 
     // 词上单击的拦截不在这里：点词一律走 MindWire.onWordMarkClick（document 级 capture，见那里的注释）
-    const wl: WireLayer = { protyle, element, layer, svg, scroller, mo: null, ro: null, timer: undefined, gen: 0, stubs: [], scrollHandler: () => {}, rafId: 0, top: null, readOnly: isPopoverUI({ protyle } as Protyle) };
+    const wl: WireLayer = { protyle, element, layer, svg, scroller, mo: null, ro: null, timer: undefined, gen: 0, stubs: [], scrollHandler: () => {}, rafId: 0, top: null, readOnly: isCopyEditor(protyle) };
     // 滚动三态（□4 spec §4.1.4）：只切残端 chip 显隐（rAF 节流合并滚动帧），
     // 线本体/裁剪零滚动监听（内容坐标系自然涌现）；chip 几何挂载时定死随内容走
     wl.scrollHandler = () => {
@@ -724,8 +735,9 @@ async function drawWireLayer(protyle: IProtyle, wl: WireLayer, skipChainCleanup 
         // 弧最低在内容区往下第 77 像素处、可视高度只有 59）。画出了线就给正文区挂个类，样式表里靠这个类在下面垫出这块
         // 地方；面板的高度思源定死了，垫出来的空间从面板原有的留白里出，面板不会变大。没画出线（blankLayer）、线层拆掉
         // （disposeLayer）时把类摘掉。不走内联样式：思源给这个元素写的是内联 padding，而且 resize 浮窗时会整个重写一遍
-        // （app/src/protyle/util/resize.ts → setPadding），内联的值既压不过它、也会被它冲掉
-        if (readOnly) protyle.wysiwyg.element.classList.toggle(POPOVER_PAD_CLASS, n + nw > 0);
+        // （app/src/protyle/util/resize.ts → setPadding），内联的值既压不过它、也会被它冲掉。只给浮窗垫：搜索预览的底部
+        // 思源自己留了四十来像素，同行弧最深二十来像素，够用（2026-12-03 实测），样式表里那条规则也只认浮窗
+        if (isPopoverUI({ protyle } as Protyle)) protyle.wysiwyg.element.classList.toggle(POPOVER_PAD_CLASS, n + nw > 0);
         dlog(`draw ok root=${protyle.block.rootID} pairs=${n} word=${nw} scrollTop=${sc.scrollTop}`);
         // 残端 chip 水平钳制（spec §4.2）+ 占位带避让（□5 P1）：挂载循环结束后统一测量
         // （免逐个交错读写强制回流）；visibility 隐藏态保布局，offsetWidth 可测。避让先于
@@ -2718,6 +2730,13 @@ class MindWire {
                 popoverEditors(panel as HTMLElement).forEach(removeWireLayer);
             }
         });
+        // 开着的搜索预览也一样。它不在 getAllEditor 里、也不在浮窗面板里，只能从已经建了层的那些里认：关的时候拆线层；
+        // 开着时才打开的搜索窗还没有层，等它下回加载（思源派事件）再画
+        for (const wl of [...wireLayers.values()]) {
+            if (!isSearchUI({ protyle: wl.protyle } as Protyle)) continue;
+            if (mindWireEnable.get()) redrawWire(wl.protyle);
+            else removeWireLayer(wl.protyle);
+        }
     }
 
     private mindMenu(detail: TomatoMenu) {
@@ -3282,10 +3301,11 @@ class MindWire {
             if (eventType == EventType.loaded_protyle_static || eventType == EventType.loaded_protyle_dynamic || eventType == EventType.click_editorcontent || eventType == EventType.switch_protyle) {
                 navigator.locks.request("lock 2025-5-24 17:24:27", { ifAvailable: true }, async (lock) => {
                     const element = detail?.protyle?.element;
-                    // 浮窗里的编辑器（isPopoverUI）也画：反链数字上悬停弹出的反向链接、块引用的预览里，线上的词带着圆点
-                    // 却没有线（流动兔 2026-11-30 反馈）。块引用的预览浮窗靠这里（思源给它派这个事件）；反链数字的浮窗
-                    // 思源不派，靠 watchPopovers。两头进来的都是同一份层，只画不写，见 drawWireLayer 的 readOnly
-                    if (lock && element && (isEditor(detail?.protyle) || isPopoverUI(detail as Protyle))) {
+                    // 副本里的编辑器（isCopyEditor：浮窗、搜索预览）也画：反链数字上悬停弹出的反向链接、块引用的预览、
+                    // 思源搜索窗的预览里，线上的词带着圆点却没有线（流动兔 2026-11-30、2026-12-02 两次反馈）。
+                    // 块引用的预览浮窗和搜索预览靠这里（思源给它们派这个事件）；反链数字的浮窗思源不派，靠 watchPopovers。
+                    // 几头进来的都是同一份层，只画不写，见 drawWireLayer 的 readOnly
+                    if (lock && element && (isEditor(detail?.protyle) || isCopyEditor(detail.protyle))) {
                         if (mindWireEnable.get()) {
                             redrawWire(detail.protyle);
                         } else {
@@ -3351,6 +3371,11 @@ class MindWire {
             });
             // 重载插件时已经开着的浮窗（钉住的那种）也补画
             document.querySelectorAll(".block__popover").forEach((panel) => void drawPopoverLater(panel as HTMLElement));
+            // 重载插件时已经开着的搜索对话框也补画（它的预览靠事件，重载后事件不会再发；停靠成页签的搜索没有登记处可找，
+            // 管不到）。还没加载出内容的预览不画，等它的「文档加载好」事件
+            for (const protyle of dialogSearchEditors()) {
+                if (protyle.block?.rootID && protyle.wysiwyg.element.querySelector("[data-node-id]")) redrawWire(protyle);
+            }
         }
     }
 

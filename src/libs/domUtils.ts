@@ -641,6 +641,21 @@ export function popoverEditors(panel: HTMLElement): IProtyle[] {
     return out;
 }
 
+/** 思源搜索对话框里的预览编辑器们（挂成对话框的全局搜索；停靠成页签的搜索没有公开的登记处，不在此列）：对话框登记在
+ *  window.siyuan.dialogs 里，思源把两份预览编辑器挂在它的 editors 上（app/src/search/spread.ts）。它们不在 getAllEditor 里、
+ *  也不在 blockPanels 里，「文档加载好」的事件没赶上的时候（插件重载）只能从这里找。对话框已经关了、还没登记 → 空数组 */
+export function dialogSearchEditors(): IProtyle[] {
+    const dialogs = (globalThis as { siyuan?: { dialogs?: unknown[] } }).siyuan?.dialogs ?? [];
+    const out: IProtyle[] = [];
+    for (const d of dialogs as Array<{ editors?: { edit?: Protyle; unRefEdit?: Protyle } }>) {
+        for (const e of [d?.editors?.edit, d?.editors?.unRefEdit]) {
+            const p = e?.protyle;
+            if (p?.element && p.wysiwyg?.element && isSearchUI({ protyle: p } as Protyle)) out.push(p);
+        }
+    }
+    return out;
+}
+
 export function getDialogContainer(dialog: Dialog) {
     return dialog?.element?.querySelector("div.b3-dialog > div.b3-dialog__container")
 }
