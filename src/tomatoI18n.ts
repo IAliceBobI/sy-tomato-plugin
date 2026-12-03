@@ -534,6 +534,17 @@ export class TomatoI18n extends TomatoI18nABC {
             default: return "Show annotations beside the text (cards in nearby blank space, linked back by a line)";
         }
     }
+    /** 批注「显示在段落下面」开关（纯文字，2026-12-03 bear 定）：批注直接用文字显示在段落下面，正文自动让位；
+     *  和就近常显二选一 */
+    public get 批注显示在段落下面() {
+        switch (this.lang) {
+            case "zh_CN": return "批注显示在段落下面（纯文字，正文自动让位）";
+            case "zh_CHT": return "批註顯示在段落下面（純文字，正文自動讓位）";
+            case "ja_JP": return "注釈を段落の下に表示（テキストのみ、本文が自動的に空きを作る）";
+            case "en_US":
+            default: return "Show annotations as plain text under each paragraph (the text makes room automatically)";
+        }
+    }
     // 批注自己的颜色（Pro，2026-12-02）：气泡 foot 的色点按钮和色板
     public get 批注颜色() {
         switch (this.lang) {

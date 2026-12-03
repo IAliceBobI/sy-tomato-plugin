@@ -606,13 +606,16 @@ html[data-theme-mode="dark"] .protyle-wysiwyg {
     width: 14px;
   }
 
-  /* 鼠标移上去，或者碰到了这条批注的卡片、引线（醒目，就近常显的画层打 --active）：色条加宽、下划线加粗一档 */
+  /* 鼠标移上去，或者碰到了这条批注的卡片、引线（醒目，就近常显的画层打 --active），或者鼠标停在段落下面的
+     批注行上（libs/annoInline.ts 打 --hover）：色条加宽、下划线加粗一档 */
   &:hover::before,
-  &.tomato-anno-block--active::before {
+  &.tomato-anno-block--active::before,
+  &.tomato-anno-below-hover::before {
     width: 4px;
   }
 
-  &.tomato-anno-block--active {
+  &.tomato-anno-block--active,
+  &.tomato-anno-below-hover {
     text-decoration-thickness: calc((var(--tomato-anno-underline-width, 2) + 1) * 1px);
   }
 }
@@ -647,8 +650,10 @@ html[data-theme-mode="dark"] .protyle-wysiwyg {
       background-color: var(--tomato-anno-bg-hover);
     }
 
-    /* 醒目（碰到这条批注的卡片、引线，或标记本身；就近常显的画层打 --active）：底色再深一档、下划线加粗一档 */
-    &.tomato-anno-mark--active {
+    /* 醒目（碰到这条批注的卡片、引线，或标记本身；就近常显的画层打 --active），或者鼠标停在段落下面的批注行上
+       （libs/annoInline.ts 打 --below-mark）：底色再深一档、下划线加粗一档 */
+    &.tomato-anno-mark--active,
+    &.tomato-anno-below-mark {
       background-color: var(--tomato-anno-bg-active);
       text-decoration-thickness: calc((var(--tomato-anno-underline-width, 2) + 1) * 1px);
     }
@@ -681,6 +686,57 @@ html[data-theme-mode="dark"] .protyle-wysiwyg div[custom-tomato-annotations] {
     --tomato-anno-bg: color-mix(in srgb, var(--tomato-anno-color) 15%, transparent);
     --tomato-anno-bg-hover: color-mix(in srgb, var(--tomato-anno-color) 24%, transparent);
     --tomato-anno-bg-active: color-mix(in srgb, var(--tomato-anno-color) 36%, transparent);
+  }
+}
+
+/* =====================================================================
+   番茄批注 · 显示在段落下面（纯文字，2026-12-03 bear 定；规则在 libs/annoInline.ts）。
+   开关开着时每个带批注的块一条规则：按块 id 选中它的内容元素，批注文字放在 ::after 的 content 里，显示成
+   段落下面的一块，正文自动让位；表格落到含标记的那个单元格上。这里只管长相——块重画多少次规则都在；
+   没有规则的块伪元素不生成，这里的长相对它不起作用。类名实测脚本靠它读数，别改名。
+   ===================================================================== */
+.protyle-wysiwyg div[custom-tomato-annotations] {
+  > [contenteditable="true"]::after,
+  &[data-type="NodeTable"] :is(td, th):has(> span[data-href^="#tomato-anno-"])::after {
+    // 行内块＋占满一行＝独占一段的原子盒：整段批注的宿主块带着下划线，行内后代的下划线挡不住（装饰是从祖先
+    // 画下来的），只有原子盒能把它切断——批注行的文字下面不能拖着那条线
+    display: inline-block;
+    width: 100%;
+    vertical-align: top;
+    box-sizing: border-box;
+    white-space: pre-wrap;
+    font-size: min(var(--tomato-anno-below-fs, 13px), 0.92em); // 跟「查看字号」（annoInline 写在 html 上），但永远比这一段的正文小一号
+    line-height: 1.6;
+    font-weight: normal; // 标题里的批注行别跟着加粗、变大
+    font-style: normal;
+    color: var(--b3-theme-on-surface);
+    text-decoration: none; // 整段批注的宿主块带下划线，别传到批注行上
+    opacity: 0.72;
+    margin-top: 4px;
+    padding: 1px 8px 1px 10px;
+    // 左缘色条用背景画，不用边框：亮起来时色条要从 2px 平滑长到 4px，而边框宽度在过渡中是按整像素跳的
+    //（2026-12-03 逐帧采样：4→3→2），拿它当色条，文字总会横跳——内边距瞬变时跳 2px，内边距跟着同一条过渡
+    // 过来也还晃不到 1px。改成：边框只占位（透明、恒 2px）、内边距恒 10px，文字左缘恒在 12px；色条画在透明
+    // 边框和内边距上（background-origin 从边框外缘算起），亮起来只让背景的宽度长——不碰任何管排版的属性
+    border-left: 2px solid transparent; // 色条的颜色是这条批注自己的颜色（下面的 --tomato-anno-color）
+    background-image: linear-gradient(var(--tomato-anno-color, var(--b3-theme-secondary)), var(--tomato-anno-color, var(--b3-theme-secondary)));
+    background-repeat: no-repeat;
+    background-position: 0 0;
+    background-origin: border-box;
+    background-size: 2px 100%;
+    border-radius: 0 3px 3px 0;
+    user-select: none;
+    cursor: pointer;
+    transition: opacity 0.15s ease-out, background-size 0.12s ease-out;
+  }
+
+  /* 亮起来（顶替就近常显那根引线）：鼠标掠过这段正文里的批注标记——:has() 认，不用脚本；
+     或者鼠标停在批注行上——伪元素收不到鼠标事件，annoInline 按位置认、给宿主块打 --hover */
+  &:has(span[data-href^="#tomato-anno-"]:hover) > [contenteditable="true"]::after,
+  &.tomato-anno-below-hover > [contenteditable="true"]::after {
+    opacity: 1;
+    background-color: var(--b3-list-hover); // 底色永远垫在色条下面
+    background-size: 4px 100%;
   }
 }
 

@@ -1082,6 +1082,10 @@ export const commentBoxAnnoLeaderStyle = settingFactory("commentBoxAnnoLeaderSty
 // 卡片和引线平时按它画，设置里是滑杆（30～100、每格 5，默认 80；取值规矩见 libs/annoLayer.ts 的 cardOpacityOf）。
 // 改了即时生效（annoLayer 自己订阅，只改层上的变量、不重排——别登记进 STRUCTURAL_KEYS）
 export const commentBoxAnnoCardOpacity = settingFactory("commentBoxAnnoCardOpacity", 80, STORAGE_SETTINGS, null as TSK);
+// 批注「显示在段落下面」（纯文字，2026-12-03 bear 定）：开着时每个带批注的段落下面直接用文字显示它的批注，正文
+// 自动让位（libs/annoInline.ts）。和就近常显二选一（ConfAnno 里开一个会关掉另一个；两个都开会重复显示）。默认关；
+// 开关一改即时生效（annoInline 自己订阅本 store，不走结构性重载——别登记进 STRUCTURAL_KEYS）
+export const commentBoxAnnoBelow = settingFactory("commentBoxAnnoBelow", false, STORAGE_SETTINGS, null as TSK);
 
 // ---------------
 

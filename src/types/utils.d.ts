@@ -507,6 +507,8 @@ type TomatoSettings = {
     commentBoxAnnoLeaderStyle: string,
     /** 就近常显的卡片不透明度（%）：卡片和引线平时按它画，醒目时才 100；滑杆 30～100，默认 80（2026-12-02） */
     commentBoxAnnoCardOpacity: number,
+    /** 批注「显示在段落下面」：批注用纯文字显示在段落下面、正文让位；和就近常显二选一（2026-12-03，默认关） */
+    commentBoxAnnoBelow: boolean,
     linkBoxAttrIconOnHide: boolean,
 };
 

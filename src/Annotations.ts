@@ -56,6 +56,7 @@ import { runCollect } from "./libs/annoCollect";
 import { clearChat } from "./libs/annoChat";
 import { annoPop } from "./libs/annoPop";
 import { ANNO_LAYER_CLASS, annoLayer } from "./libs/annoLayer";
+import { annoInline } from "./libs/annoInline";
 import { registerAnnoColors, resetAnnoColors } from "./libs/annoColors";
 import { lastVerifyResult } from "./libs/user";
 import { tomatoI18n } from "./tomatoI18n";
@@ -274,6 +275,8 @@ class Annotations {
         // 批注「就近常显」画层（设计 docs/superpowers/specs/2026-12-01-anno-place-design.md「三」第 5 条：装载处
         // 只多这一句）：开关 commentBoxAnnoNearby 开着才建层，开关一改即时生效（annoLayer 自己订阅）
         annoLayer.onload();
+        // 批注「显示在段落下面」（纯文字）：开关 commentBoxAnnoBelow 开着才出，开关一改即时生效（annoInline 自己订阅）
+        annoInline.onload();
     }
 
     private ensureBubble: () => void = () => { };
@@ -284,6 +287,7 @@ class Annotations {
         this.cleanup = null;
         (globalThis as any)[CLEANUP_REG] = null;
         annoLayer.unload(); // 就近常显的层、监听、计时器一并清掉
+        annoInline.unload(); // 段落下面的批注行：规则、样式表、监听一并清掉
         resetAnnoColors(); // 批注颜色的样式规则（旧代的样式表：新一代首次登记时按 id 摘掉重建）
     }
 
@@ -946,6 +950,7 @@ class Annotations {
         div.classList.toggle(BLOCK_CLASS, hasBlockLevelEntry(entries));
         markAnnoFragments(div); // 拆段归一：块内同批注碎片收帽拼缝（陆杰 09-16）
         registerAnnoColors(getAttribute(div, "data-node-id") ?? "", entries); // 设了自己颜色的批注：正文标记跟色
+        annoInline.syncBlock(div); // 段落下面的批注行（开关开着才登记规则）
     }
 
     private syncClasses(protyle: IProtyle) {

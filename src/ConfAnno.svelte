@@ -8,6 +8,7 @@
         annoCollectAnchor,
         annoCollectColor,
         commentBoxAnnoBg,
+        commentBoxAnnoBelow,
         commentBoxAnnoCardOpacity,
         commentBoxAnnoDraftNotebook,
         commentBoxAnnoLeaderStyle,
@@ -163,15 +164,36 @@
             </div>
             <!-- 批注就近常显（2026-12-01，设计 docs/superpowers/specs/2026-12-01-anno-place-design.md「三」第 1 条）：
                  开着时每条批注是一张小卡片就近排在空白处、引线连回原文（libs/annoLayer.ts）。开关一改即时生效：
-                 annoLayer 自己订阅这个 store，不走结构性重载；手机端无效 -->
+                 annoLayer 自己订阅这个 store，不走结构性重载；手机端无效。
+                 和下面「显示在段落下面」二选一：开这个会关掉那个（两个都开会重复显示） -->
             <div>
                 <input
                     type="checkbox"
                     class="b3-switch"
                     checked={$commentBoxAnnoNearby}
-                    onchange={(e) => commentBoxAnnoNearby.write(e.currentTarget.checked)}
+                    onchange={(e) => {
+                        const on = e.currentTarget.checked;
+                        if (on) commentBoxAnnoBelow.write(false);
+                        commentBoxAnnoNearby.write(on);
+                    }}
                 />
                 {tomatoI18n.批注就近常显}
+            </div>
+            <!-- 批注显示在段落下面（纯文字，2026-12-03 bear 定）：开着时每个带批注的段落下面直接用文字显示它的批注，
+                 正文自动让位；掠过正文标记或批注行，两头互相亮（libs/annoInline.ts）。和就近常显二选一：开这个会
+                 关掉就近常显。开关一改即时生效：annoInline 自己订阅这个 store -->
+            <div>
+                <input
+                    type="checkbox"
+                    class="b3-switch"
+                    checked={$commentBoxAnnoBelow}
+                    onchange={(e) => {
+                        const on = e.currentTarget.checked;
+                        if (on) commentBoxAnnoNearby.write(false);
+                        commentBoxAnnoBelow.write(on);
+                    }}
+                />
+                {tomatoI18n.批注显示在段落下面}
             </div>
             {#if $commentBoxAnnoNearby}
                 <!-- 引线样式（Pro，2026-12-02 bear 定「改颜色、引线样式挂 Pro」）：弧线免费，直线、虚线置灰带皇冠，
