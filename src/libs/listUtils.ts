@@ -5,6 +5,11 @@ import { NewNodeID, cloneCleanDiv, count, dom2div, getAttribute, pmap, prepend_r
 import { mapLimit } from "./miscUtils";
 import { domNewLine, DomSuperBlockBuilder, getSpans } from "./sydom";
 import { DocTracer } from "./docUtils";
+import { debugLog } from "./logUtils";
+import { tomatoI18n } from "../tomatoI18n";
+import { withV2 } from "./flashMode";
+import { isCardBlock } from "./flashCardMark";
+import { addCards, unmakeByBlocks } from "./flashApi";
 
 export async function delAllchecked(docID: string) {
     if (!docID) return;
@@ -55,10 +60,51 @@ export async function addFlashCard(protyle: IProtyle, docTracer: DocTracer, plug
             return getAttribute(e, "data-type") === BlockNodeEnum.NODE_SUPER_BLOCK
         });
         if (id) {
-            if (getAttribute(found, "custom-riff-decks")) {
-                await siyuan.removeRiffCards([id]);
+            // 是不是卡。新旧两条路在 withV2 两边各走各的（设计 02 的 28 行；范本 annoChatRender.ts 的 setupMakeCard）：
+            //  · 新路（v2-active，思源 3.9.0 新机制）只问接口 isCardBlock：新机制下加卡不写 custom-riff-decks，读块元素上的属性
+            //    认不出卡；官方界面「移除卡」以后块元素上的 data-flashcard-source="true" 还会留到文档重渲染，所以也不先看它
+            //  · 老路（3.8 及更早）= 升级前读块元素 custom-riff-decks 的那一句原样包进箭头函数。不换成问旧接口：旧接口只认
+            //    内置卡包，块只在用户自建卡包里时升级前算卡、走撤卡，问旧接口不算卡、会把它再加进内置卡包；读属性不发请求，断网时照常
+            // 两边都回布尔
+            let isCard: boolean;
+            try {
+                isCard = await withV2(
+                    () => isCardBlock(id),
+                    async () => !!getAttribute(found, "custom-riff-decks"),
+                );
+            } catch (e) {
+                // 这个函数原来没有 try/catch，调用处（CardBox.ts）也不接：新路上问接口传不出去、内核回错会抛，这里接住，
+                // 提示一句、块和卡都不动。老路读属性不抛，3.8 上走不到这里
+                debugLog("CardBox", `⌘⇧1 判「这块是不是卡」出错，这次没动：${e}`, "cardbox");
+                siyuan.pushMsg(tomatoI18n.请求失败)
+                return;
+            }
+            if (isCard) {
+                // 撤卡。新路上 unmakeByBlocks 查卡、撤卡出错会抛（抛错时卡没撤），照上面接住；老路的封装不抛、原样
+                await withV2(
+                    async () => {
+                        try {
+                            await unmakeByBlocks([id]);
+                        } catch (e) {
+                            debugLog("CardBox", `⌘⇧1 撤卡出错，没撤：${e}`, "cardbox");
+                            siyuan.pushMsg(tomatoI18n.请求失败)
+                        }
+                    },
+                    async () => { await siyuan.removeRiffCards([id]); },
+                );
             } else {
-                await siyuan.addRiffCards([id]);
+                // 加卡。新路上 addCards 不抛，没做成的块在 failed 里、原因在 reason 里（空白块被内核跳过、入集失败撤回了的）；
+                // 老路照原样（封装自己不抛，失败回 null 也不提示，升级前就是这样）
+                await withV2(
+                    async () => {
+                        const r = await addCards([id]);
+                        if (r.failed.length) {
+                            debugLog("CardBox", `⌘⇧1 加卡没做成的块：${r.failed.join(",")}（${r.reason ?? "原因不明"}）`, "cardbox");
+                            siyuan.pushMsg(r.reason ?? tomatoI18n.请求失败)
+                        }
+                    },
+                    async () => { await siyuan.addRiffCards([id]); },
+                );
             }
         } else {
             return await convert2list(selected, ids, docTracer, plugin, addRef);

@@ -139,6 +139,11 @@ export default defineConfig({
       output: {
         exports: "named",
         entryFileNames: "[name].js",
+        // 产物只能是单文件：思源内核只把 index.js 和 kernel.js 发给前端，拆出去的分块浏览器拿不到，
+        // require("./xxx.cjs") 取回 undefined、整个插件挂不上（12-15 实证：refDocUtils 里处在循环依赖上的
+        // 懒导入被 Rolldown 拆成了 Events-*.cjs、flashMode-*.cjs）。Rolldown 默认拆包（codeSplitting 默认 true），
+        // 以前没拆只是碰巧，这里明写关掉才算钉死。
+        codeSplitting: false,
         assetFileNames: (assetInfo) => {
           if (assetInfo.name === "style.css") {
             return "index.css";

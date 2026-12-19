@@ -1,7 +1,10 @@
 <script lang="ts">
     import { confirm, Plugin } from "siyuan";
     import { onMount } from "svelte";
-    import { cardPriorityBox } from "./CardPriorityBox";
+    import { cardPriorityBox, unmakeCardFromBar } from "./CardPriorityBox";
+    import { withV2 } from "./libs/flashMode";
+    import { debugLog } from "./libs/logUtils";
+    import { THREE_SWITCHES_ON, queryCardsByBlocks } from "./libs/flashApi";
     import {
         CARD_PRIORITY,
         CARD_PRIORITY_STOP,
@@ -72,24 +75,38 @@
         }
 
         {
-            const all = await siyuanCache.getRiffCardsByBlockIDs(5 * 1000, [
-                cardID,
-            ]);
+            // 这个块上的第一张卡（悬浮提示用：下次复习时间、复习次数）。分新旧：思源 3.9.0 新机制（v2-active）下问新接口
+            // （带三开关：升级前老接口回的是块上全部卡，官方暂停的也在），读 due（毫秒）、reps；老接口原样，取法搬进老路里。
+            // 两边都回「第一张卡的到期和次数」、没有回 null，下面按同一个样子用
+            const hit = await withV2<{ due: Date; reps: number } | null>(async () => {
+                try {
+                    const card = ((await queryCardsByBlocks([cardID], THREE_SWITCHES_ON)).get(cardID) ?? [])[0];
+                    return card ? { due: new Date(card.due), reps: card.reps } : null;
+                } catch (error) {
+                    // 悬浮提示是顺手的事，问不成就不设，别让 onMount 冒一个没人接的错
+                    debugLog("CardPriority", `读悬浮提示要的卡没读成: ${error}`, "cardpri");
+                    return null;
+                }
+            }, async () => {
+                const all = await siyuanCache.getRiffCardsByBlockIDs(5 * 1000, [
+                    cardID,
+                ]);
+                // 老路上判活照旧放在 await 回来那一下：组件没了就别碰 all（下面那句判活留给新路）
+                if (!priText) return null;
+                const cards = all.get(cardID) ?? [];
+                for (const card of cards) {
+                    if (card.riffCard) return { due: new Date(card.riffCard.due), reps: card.riffCard.reps };
+                }
+                return null;
+            });
             // await 归来时组件可能已被属性写触发的重挂拆卸（doStopCards 竞态，bind:this 清空），
             // 判活早退防 priText 赋值落空抛 pageerror（audit □30）
             if (!priText) return;
-            const cards = all.get(cardID) ?? [];
-            for (const card of cards) {
-                if (card.riffCard) {
-                    priText.title = tomatoI18n
-                        .复习时间复习次数(
-                            timeUtil.dateFormat(new Date(card.riffCard.due)),
-                            card.riffCard.reps,
-                        )
-                        .trim();
-                    priText.style.fontWeight = "bold";
-                    break;
-                }
+            if (hit) {
+                priText.title = tomatoI18n
+                    .复习时间复习次数(timeUtil.dateFormat(hit.due), hit.reps)
+                    .trim();
+                priText.style.fontWeight = "bold";
             }
         }
     });
@@ -132,7 +149,9 @@
     async function removeCard(event: MouseEvent) {
         event.stopPropagation();
         confirm("⚠️" + tomatoI18n.取消制卡, textContent, async () => {
-            await siyuan.removeRiffCards([cardID]);
+            // 撤卡分新旧，做法和说明都在 unmakeCardFromBar（CardPriorityBox.ts）。撤完了才摘条；
+            // 新路上出错它回 false——卡没撤成，页面标记和条都留着，提示已经发过了
+            if (!(await unmakeCardFromBar(cardID))) return;
             cardElement
                 .querySelectorAll(`[${TOMATO_CONTROL_ELEMENT}]`)
                 .forEach((e) => {

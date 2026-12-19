@@ -13,8 +13,10 @@ import { tomatoI18n } from "./tomatoI18n";
 import { lastVerifyResult, verifyKeyTomato } from "./libs/user";
 import { debugLog, isDevPort } from "./libs/logUtils";
 import { SegmentEnd, WordBox, arrowHeadLength, arrowHeadPath, blockWirePath, clampStubX, getEdgePoint, segmentLanes, shiftRect, stubAvoidShift, stubDir, stubEdgeShift, stubPos, toolbarAvoidShift, toolbarPos, toContentRect, wireViewState, wordWireGeometry } from "./libs/mindWireGeom";
-import { ARROWS_ATTR, DeletedWires, RELATIONS_ATTR, RELATION_COLOR, RelationKey, WORD_WIRE_HREF_PREFIX, WordWireItem, absentWireIds, arrowEndIndex, deletedWireIds, flipWireArrow, forgetDeletedWires, groupWordWires, makeWireId, mergeTipKeepHotkey, noteDeletedWires, orphanAttrPatch, parseArrows, parseRelations, presentWireIds, relationColor, toggleWireArrow, wireFragmentsJoined, wireIdFromHref, wirePresenceSql, wiresMissingFrom, wordClip, wordWireTip } from "./libs/mindWireData";
+import { ARROWS_ATTR, DeletedWires, RELATIONS_ATTR, RELATION_COLOR, RelationKey, WORD_WIRE_HREF_PREFIX, WordWireItem, absentWireIds, arrowEndIndex, deletedWireIds, flipWireArrow, forgetDeletedWires, groupWordWires, makeWireId, mergeTipKeepHotkey, noteDeletedWires, orphanAttrPatch, parseArrows, parseRelations, PresenceMemo, presentWireIds, relationColor, toggleWireArrow, wireFragmentsJoined, wireIdFromHref, wirePresenceSql, wiresMissingFrom, wordClip, wordWireTip } from "./libs/mindWireData";
+import { pickStubChipsToProbe, STUB_PROBE_BUDGET, BATCH_BUDGET_MS, budgetPrefix } from "./libs/mindWireStubProbe";
 import { ADD_WHERES, AddSpot, AddWhere, CHAINS_ATTR, NODE_HREF_PREFIX, ChainModel, ChainNode, ChainRecord, NodeDeparture, RemovedNodes, appendChainNode, buildChainModels, chainNodesMissing, chainSegments, chainsWithNode, checkChainEnd, cleanupChains, dropLegacyEntries, flipChainArrow, groupNodeMarks, halfUpgradedLegacy, judgeLegacySelection, judgeSelection, legacyOnlyEndInDoc, legacySinglePlace, legacyUpgradePlan, linkFragmentsJoined, makeNodeId, markChainUpgraded, missingChainNodes, newChain, nodeFragmentsJoined, nodeIdFromHref, nodePresenceSql, nodesMissingFrom, noteRemovedNodes, parseChains, placeChainNode, reattachChainNodes, removeChain, removedNodeIds, resumableLegacyWires, reviveChainForNode, setChainRelation, toggleChainArrow, undoneChainNodes } from "./libs/mindWireChain";
+import { composeBegin, composeEnd, redrawAllowed } from "./libs/mindWireRedraw";
 import MindWirePending from "./MindWirePending.svelte";
 
 const dlog = (msg: string) => debugLog("mindwire", msg, "mindwire");
@@ -59,6 +61,10 @@ const STUB_CLASS = "tomato-mind-wire-stub";
 const STUB_OFF_CLASS = "tomato-mind-wire-stub--off";
 /** chip 水平避让无可推位兜底态（□5 P1）：满行段落推不出 12px 间隙时毛玻璃紧凑态（背景 88%+blur2） */
 const STUB_TIGHT_CLASS = "tomato-mind-wire-stub--tight";
+
+/** 上置位判定还没做的 up chip → 锚点下沿（GitHub #85 第九轮审：视口外跳过判定的滚进来要补判）。
+ *  键=chip 元素：懒探批里补判一次就从表里删；重画会重建 chip，旧键随 GC 走、新 chip 重新挂起从头判 */
+const upFlipPending = new WeakMap<HTMLButtonElement, number>();
 const CONTENT_ATTR = "tomato-mind-wire-content";
 const ACCENT_VAR = "--tomato-mind-wire-accent";
 /** 两步流菜单项 key（menuManager 隐藏集体系，spec §4.3） */
@@ -112,10 +118,24 @@ interface WireLayer {
     mo: MutationObserver;
     ro: ResizeObserver;
     timer: number | undefined;
+    /** 输入法正在合成（compositionstart 到 compositionend 之间）：这期间的重画请求先记着不排（见 scheduleRedraw） */
+    composing: boolean;
+    /** 合成期间攒下的重画请求：合成结束时补排一次（compEnd） */
+    pending: boolean;
+    /** 输入法合成开始、更新、结束的监听（见 ensureLayer；disposeLayer 摘除） */
+    compStart: () => void;
+    compTick: () => void;
+    compEnd: () => void;
+    /** 合成开始后迟迟没有动静（既不更新也不结束）的兜底定时器（见 ensureLayer） */
+    compGuard: number | undefined;
     /** 重画代际：await 门禁查询期间被新重画取代的旧代不再动 DOM */
     gen: number;
     /** 残端 chip 记录（□4 spec §4.2）：双 chip 挂层内锚词旁随内容走，滚动期只切显隐 */
     stubs: StubRec[];
+    /** 懒探测的分帧循环（scheduleStubProbe 起的 rIC/rAF 链；队列空自停、dispose 一律取消） */
+    stubProbeRaf: number;
+    /** 同上：有 requestIdleCallback 环境挂的是 rIC（timeout 500ms 兜底），两个字段互斥在用 */
+    stubProbeIdle: number;
     /** 滚动三态监听（rAF 节流切 chip 显隐；dispose 摘除） */
     scrollHandler: () => void;
     rafId: number;
@@ -129,11 +149,15 @@ interface WireLayer {
 }
 
 /** 残端 chip 记录：ys=两端内容坐标纵向区间（滚动期纯数字判定免布局读取）；
- *  chips[0] 挂端1旁、chips[1] 挂端2旁（方向由内容序在挂载时定死） */
+ *  chips[0] 挂端1旁、chips[1] 挂端2旁（方向由内容序在挂载时定死）；
+ *  probed=每端避让探没探过（GitHub #85 滚动冻结：视口外的 chip 不当场探——看不见探了也白探，
+ *  还要对每个采样点逼一次强制布局；滚进来再懒探，见 pickStubChipsToProbe/scheduleStubProbe） */
 interface StubRec {
     ys: [{ top: number; bottom: number }, { top: number; bottom: number }];
     chips: [HTMLButtonElement, HTMLButtonElement];
+    probed?: [boolean, boolean];
 }
+
 
 /** key = protyle.element（每编辑器一份层）。正文的编辑器过 isEditor 守卫进表，数据库单元格那种副本不进；浮窗面板里的
  *  编辑器靠盯面板进表（见 watchPopovers），搜索预览里的靠事件进表（见 isCopyEditor） */
@@ -181,6 +205,12 @@ function disposeLayer(key: HTMLElement, wl: WireLayer) {
     if (wl.timer) clearTimeout(wl.timer);
     cancelAnimationFrame(wl.rafId);
     wl.scroller.removeEventListener("scroll", wl.scrollHandler);
+    wl.protyle.wysiwyg?.element?.removeEventListener("compositionstart", wl.compStart, true);
+    wl.protyle.wysiwyg?.element?.removeEventListener("compositionupdate", wl.compTick, true);
+    wl.protyle.wysiwyg?.element?.removeEventListener("compositionend", wl.compEnd, true);
+    if (wl.compGuard !== undefined) clearTimeout(wl.compGuard);
+    if (wl.stubProbeRaf) cancelAnimationFrame(wl.stubProbeRaf); // 懒探测链随层拆掉
+    if (wl.stubProbeIdle && typeof cancelIdleCallback === "function") cancelIdleCallback(wl.stubProbeIdle);
     wl.layer.remove(); // chip 挂层内随层移除，stubs 数组随 wl 丢弃
     removeWireToolbar(); // 单例迷你条（一指针同时刻只可能挂在本层）
     unpadPopover(wl);
@@ -260,7 +290,7 @@ function ensureLayer(protyle: IProtyle): WireLayer | null {
     if (getComputedStyle(scroller).position === "static") scroller.style.position = "relative";
 
     // 词上单击的拦截不在这里：点词一律走 MindWire.onWordMarkClick（document 级 capture，见那里的注释）
-    const wl: WireLayer = { protyle, element, layer, svg, scroller, mo: null, ro: null, timer: undefined, gen: 0, stubs: [], scrollHandler: () => {}, rafId: 0, top: null, readOnly: isCopyEditor(protyle) };
+    const wl: WireLayer = { protyle, element, layer, svg, scroller, mo: null, ro: null, timer: undefined, composing: false, pending: false, compStart: () => {}, compTick: () => {}, compEnd: () => {}, compGuard: undefined, gen: 0, stubs: [], stubProbeRaf: 0, stubProbeIdle: 0, scrollHandler: () => {}, rafId: 0, top: null, readOnly: isCopyEditor(protyle) };
     // 滚动三态（□4 spec §4.1.4）：只切残端 chip 显隐（rAF 节流合并滚动帧），
     // 线本体/裁剪零滚动监听（内容坐标系自然涌现）；chip 几何挂载时定死随内容走
     wl.scrollHandler = () => {
@@ -271,6 +301,37 @@ function ensureLayer(protyle: IProtyle): WireLayer | null {
         });
     };
     scroller.addEventListener("scroll", wl.scrollHandler, { passive: true });
+    // 输入法合成期间不重画（GitHub #85，2026-12-18：中文每上屏一个词思源就重建这个块、排一次重画，用户正接着打
+    // 下一个词）。合成中来的重画请求先记着，合成结束再排（见 scheduleRedraw 和 libs/mindWireRedraw.ts）。
+    // 挂在编辑区上；思源自己的合成处理也挂在这个元素上，两边的次序不影响结果：先到的是这边就把「合成中」放下，
+    // 后到的是这边就把攒下的那笔补排
+    wl.compStart = () => {
+        composeBegin(wl);
+        // 已经排着的那次撤掉（不留一个会在合成半路上响的）；撤了的合成结束时补
+        if (wl.timer) {
+            clearTimeout(wl.timer);
+            wl.timer = undefined;
+            wl.pending = true;
+        }
+        // 兜底：合成开始后迟迟没有结束事件（输入法点了别处、窗口失焦时个别输入法不发）也不能一直压着
+        wl.compGuard = window.setTimeout(wl.compEnd, COMPOSE_GUARD_MS);
+    };
+    wl.compTick = () => {
+        // 合成还在进行（一直在更新）：兜底定时器重新计时，不打断它
+        if (!wl.composing) return;
+        if (wl.compGuard !== undefined) clearTimeout(wl.compGuard);
+        wl.compGuard = window.setTimeout(wl.compEnd, COMPOSE_GUARD_MS);
+    };
+    wl.compEnd = () => {
+        if (wl.compGuard !== undefined) {
+            clearTimeout(wl.compGuard);
+            wl.compGuard = undefined;
+        }
+        if (composeEnd(wl)) scheduleRedraw(protyle, wl);
+    };
+    protyle.wysiwyg.element.addEventListener("compositionstart", wl.compStart, true);
+    protyle.wysiwyg.element.addEventListener("compositionupdate", wl.compTick, true);
+    protyle.wysiwyg.element.addEventListener("compositionend", wl.compEnd, true);
     // 刷新时机（spec §2.2）：内容增删/关键属性变更 debounce 200ms 全量重画；
     // attributeFilter 排除自身写入（CONTENT_ATTR/style），防自触发循环
     wl.mo = new MutationObserver(() => scheduleRedraw(protyle, wl));
@@ -287,12 +348,31 @@ function ensureLayer(protyle: IProtyle): WireLayer | null {
 }
 
 function scheduleRedraw(protyle: IProtyle, wl: WireLayer) {
+    // 输入法合成中不排：记一笔，合成结束时 compEnd 来补（libs/mindWireRedraw.ts）
+    if (!redrawAllowed(wl)) {
+        if (wl.timer) clearTimeout(wl.timer);
+        wl.timer = undefined;
+        return;
+    }
     if (wl.timer) clearTimeout(wl.timer);
     wl.timer = window.setTimeout(() => {
         wl.timer = undefined;
+        // 定时器响起时恰好又开始合成了（compositionstart 撤定时器和这里差一拍）：同样记一笔，合成结束时补
+        if (!redrawAllowed(wl)) return;
         drawWireLayer(protyle, wl);
     }, 200);
 }
+
+/** 问索引的回执保鲜多久（毫秒，libs/mindWireData.ts 的 PresenceMemo）：长文档里没渲染出来的节点每回重画都是
+ *  同一批候选——刚出现的一组只信 3 秒（索引要过几秒才跟得上刚发生的删除，不能拖慢清理），存在满 10 秒的那组
+ *  问到的才放心 30 秒 */
+const INDEX_ANSWER_TTL_MS = 30_000;
+const INDEX_ANSWER_FIRST_TTL_MS = 3_000;
+const INDEX_ANSWER_STABLE_MS = 10_000;
+const indexMemo = new PresenceMemo(INDEX_ANSWER_TTL_MS, INDEX_ANSWER_FIRST_TTL_MS, INDEX_ANSWER_STABLE_MS);
+/** 输入法合成开始后多久没有动静就放行重画（毫秒）：合成在更新就一直往后推，只有卡住了（结束事件丢了）
+ *  才到点照画 */
+const COMPOSE_GUARD_MS = 5000;
 
 /** 插件自己刚摘掉两端标记的线（删除钮），按文档分开记——为什么按文档分、多久过期见 mindWireData.ts
  *  的 noteDeletedWires。孤儿清理时这些线号不必走「问索引＋正文复核」那两级 */
@@ -441,13 +521,22 @@ async function drawWireLayer(protyle: IProtyle, wl: WireLayer, skipChainCleanup 
             return;
         }
         const gen = ++wl.gen;
+        // 这一回真画了：合成期间攒下的那笔就算数了（画的过程中内容再变会重新排）
+        wl.pending = false;
         /** 只画不写（浮窗里的编辑器，见 WireLayer.readOnly）：清理、接着做升级、接回离开的节点都不跑 */
         const readOnly = wl.readOnly;
+        // 全局导线关着就不必先问内核（GitHub #85：开关关着的时候每回重画白取一次文档属性）。门禁的另一半——
+        // 文档级的 custom-mindwire-enable——只能从内核拿，还得问
+        if (!mindWireEnable.get()) {
+            dlog("draw skip gate enable=false");
+            blankLayer(wl);
+            return;
+        }
         const attr = await siyuan.getBlockAttrs(protyle.block.rootID)
         if (wl.gen != gen) return;
         const en = attr?.["custom-mindwire-enable"]
-        if (!(mindWireEnable.get() && en != "di")) {
-            dlog(`draw skip gate enable=${mindWireEnable.get()} en=${en}`);
+        if (en == "di") {
+            dlog(`draw skip gate enable=true en=${en}`);
             blankLayer(wl);
             return;
         }
@@ -743,22 +832,20 @@ async function drawWireLayer(protyle: IProtyle, wl: WireLayer, skipChainCleanup 
         // （免逐个交错读写强制回流）；visibility 隐藏态保布局，offsetWidth 可测。避让先于
         // 钳制（避让后的位置仍受层缘 8px 钳制约束）；最后按当前滚动位首判显隐
         const layerW = wl.layer.clientWidth;
+        const view = { top: sc.scrollTop, bottom: sc.scrollTop + sc.clientHeight };
+        const visible: HTMLButtonElement[] = [];
         for (const rec of wl.stubs) {
-            for (const c of rec.chips) {
-                const half = c.offsetWidth / 2;
-                if (half <= 0) continue;
-                const left = parseFloat(c.style.left);
-                const top = parseFloat(c.style.top);
-                const h = c.offsetHeight || 24;
-                const obstacles = probeChipObstacles(wl, { left: left - half, top, w: half * 2, h });
-                if (obstacles.length) {
-                    const { dx, tight } = stubAvoidShift({ left: left - half, right: left + half, top, bottom: top + h }, obstacles, layerW);
-                    if (tight) c.classList.add(STUB_TIGHT_CLASS);
-                    else if (dx) c.style.left = left + dx + "px";
-                }
-                c.style.left = clampStubX(parseFloat(c.style.left), half, layerW) + "px";
-            }
+            rec.probed = [false, false];
+            rec.chips.forEach((c, ci) => {
+                // 视口外的先不探：看不见，避让给不给它都一样；提前一圈内的滚进来前由懒探补上
+                // （GitHub #85：全量探＝每个采样点一次强制布局，100+ 线时一轮 1 秒级冻结）
+                const y = rec.ys[ci];
+                if (y.bottom < view.top || y.top > view.bottom) return;
+                rec.probed[ci] = true;
+                visible.push(c);
+            });
         }
+        probeAndAvoidChipBatch(wl, visible, layerW); // 视口内的当场探完（重画本来就在重活里，不设帧预算）
         updateStubs(wl);
         // 升级做到一半刷新了页面的旧线（设计「三」第 6 条）：认出来了就自动接着做完，不用用户再点——upgradeLegacyWire
         // 按现在的状态给方案，没有「正在升级」的标记时它给的就是「接着做」。词级开关关着不动数据。
@@ -832,9 +919,14 @@ async function reattachDeparted(
 type PresenceSql = (rootId: string, ids: string[]) => string;
 type MissingCheck = (content: string | null | undefined, ids: string[]) => string[];
 
-/** 第一级：问索引（便宜，每次重画都问得起）。标记在 blocks.markdown 里是原样的；号多时分批。回「索引里没有的号」；
- *  没答上来（接口失败、返回异常、索引里没有这篇文档——这时「查不到」说明不了线没了）→ null */
+/** 第一级：问索引。标记在 blocks.markdown 里是原样的；号多时分批。回「索引里没有的号」；
+ *  没答上来（接口失败、返回异常、索引里没有这篇文档——这时「查不到」说明不了线没了）→ null。
+ *  原先每回重画都真去问（当时觉得便宜）；长文档里没渲染出来的节点每回都是同一批候选，中文每上屏一个词
+ *  就重画一回（GitHub #85），现在同一组候选保鲜期内直接用上回问到的（indexMemo） */
 async function missingInIndex(rootID: string, ids: string[], sqlOf: PresenceSql): Promise<Set<string> | null> {
+    const kind = sqlOf === nodePresenceSql ? "node" : "wire";
+    const memo = indexMemo.get(rootID, kind, ids);
+    if (memo) return memo;
     const missing = new Set<string>();
     for (let i = 0; i < ids.length; i += PRESENCE_CHUNK) {
         const chunk = ids.slice(i, i + PRESENCE_CHUNK);
@@ -849,6 +941,7 @@ async function missingInIndex(rootID: string, ids: string[], sqlOf: PresenceSql)
             return null;
         }
     }
+    indexMemo.put(rootID, kind, ids, missing);
     return missing;
 }
 
@@ -1630,17 +1723,18 @@ function attachWireInteraction(wl: WireLayer, seg: SegCtx) {
 function probeChipObstacles(wl: WireLayer, box: { left: number; top: number; w: number; h: number }): { left: number; right: number; top: number; bottom: number }[] {
     const out: { left: number; right: number; top: number; bottom: number }[] = [];
     const seen = new Set<Element>();
-    for (const xr of [0.25, 0.5, 0.75]) {
-        const lr = wl.layer.getBoundingClientRect();
-        const vx = lr.left + box.left + box.w * xr;
-        const vy = lr.top + box.top + box.h / 2;
-        // 带中点在视口外：虚拟滚动挪到视口中部（保存-恢复防浮点漂移）
-        const needScroll = vy < 0 || vy > window.innerHeight;
-        const saved = wl.scroller.scrollTop;
-        if (needScroll) wl.scroller.scrollTop = saved + vy - window.innerHeight / 2;
-        try {
-            const lr2 = needScroll ? wl.layer.getBoundingClientRect() : lr;
-            const y2 = lr.top + box.top + box.h / 2 - (lr.top - lr2.top);
+    // 三个采样点共用同一个纵向位置，要不要虚拟滚动算一次就够（2026-12-19 审：原先在点循环里
+    // 三算三设 scrollTop，每个采样点各逼一次强制布局；提出循环后一片 chip 一设一恢复）
+    const lr = wl.layer.getBoundingClientRect();
+    const vy = lr.top + box.top + box.h / 2;
+    const needScroll = vy < 0 || vy > window.innerHeight;
+    const saved = wl.scroller.scrollTop;
+    if (needScroll) wl.scroller.scrollTop = saved + vy - window.innerHeight / 2;
+    try {
+        const lr2 = needScroll ? wl.layer.getBoundingClientRect() : lr;
+        const y2 = vy - (lr.top - lr2.top);
+        for (const xr of [0.25, 0.5, 0.75]) {
+            const vx = lr.left + box.left + box.w * xr;
             const el = document.elementFromPoint(vx, y2);
             if (!el?.closest?.(".protyle-wysiwyg")) continue;
             if (!Array.from(el.childNodes).some((n) => n.nodeType === 3 && (n.textContent ?? "").trim())) continue;
@@ -1667,9 +1761,9 @@ function probeChipObstacles(wl: WireLayer, box: { left: number; top: number; w: 
             seen.add(el);
             const org = wl.layer.getBoundingClientRect();
             out.push({ left: left - org.left, right: right - org.left, top: top - org.top, bottom: bottom - org.top });
-        } finally {
-            if (needScroll) wl.scroller.scrollTop = saved;
         }
+    } finally {
+        if (needScroll) wl.scroller.scrollTop = saved;
     }
     return out;
 }
@@ -1698,9 +1792,17 @@ function makeStub(
     chip.addEventListener("click", onJump);
     wl.layer.appendChild(chip);
     if (dir === "up" && pos.top === anchor.top - 38) {
-        const w = chip.offsetWidth;
-        if (w && probeChipObstacles(wl, { left: pos.left - w / 2, top: pos.top, w, h: 24 }).length) {
-            chip.style.top = anchor.bottom + 14 + "px";
+        // 上置位跳下置的判定也只在 chip 看得见时探（视口外的记一笔，滚进来由懒探批补判；
+        // GitHub #85 冻结链＋第九轮审：不补的话它一直压着上一行的字）
+        const sc = wl.scroller;
+        const inView = pos.top >= sc.scrollTop && pos.top <= sc.scrollTop + sc.clientHeight;
+        if (inView) {
+            const w = chip.offsetWidth;
+            if (w && probeChipObstacles(wl, { left: pos.left - w / 2, top: pos.top, w, h: 24 }).length) {
+                chip.style.top = anchor.bottom + 14 + "px";
+            }
+        } else {
+            upFlipPending.set(chip, anchor.bottom); // 视口外的先记着，懒探那一批里补判
         }
     }
     return chip;
@@ -1731,6 +1833,101 @@ function removeStubs(wl: WireLayer) {
 /** 三态显隐：视口=滚动容器 [scrollTop, scrollTop+clientHeight] 映射到内容坐标，
  *  wireViewState 判定后只切 --off 类（visibility 不触发重排）；
  *  □5 拍板：可见 chip 贴视口顶/底缘被裁时 marginTop 精确让位（stubEdgeShift） */
+/** 一批 chip 的占位带探测＋避让＋层缘钳制，读写分离：先全读几何（一轮布局）、再逐个跑采样点探测
+ *  （读，无样式写）、最后统一写避让/钳制——不再每个 chip 读写交错各逼一次强制布局。时间预算
+ *  budgetMs（毫秒）由 now()（可注入，单测不看真时钟）把关：超时就停，没处理到的由调用方标回未探、
+ *  下一帧再来。返回实际处理完的 chip 集合。layerW 传调用方已有的层宽，免重复读布局 */
+function probeAndAvoidChipBatch(
+    wl: WireLayer, chips: HTMLButtonElement[], layerW: number,
+    now: () => number = () => performance.now(), budgetMs: number = Number.POSITIVE_INFINITY,
+): Set<HTMLButtonElement> {
+    // 读阶段：几何全量读（无写，一轮布局）
+    const geo = chips.map((c) => ({
+        c,
+        half: c.offsetWidth / 2,
+        left: parseFloat(c.style.left),
+        top: parseFloat(c.style.top),
+        h: c.offsetHeight || 24,
+        obstacles: null as { left: number; right: number; top: number; bottom: number }[] | null,
+    }));
+    // 探阶段：逐个采样点（读为主；视口外采样的设 scrollTop-探-恢复在此段内）
+    const start = now();
+    const done = new Set<HTMLButtonElement>();
+    for (const g of geo) {
+        if (g.half <= 0) continue; // 没宽度的探不了也不算处理过（visibility 隐藏态保布局，正常都有宽）
+        g.obstacles = probeChipObstacles(wl, { left: g.left - g.half, top: g.top, w: g.half * 2, h: g.h });
+        done.add(g.c);
+        if (now() - start > budgetMs) break; // 时间预算：真时钟兜底（预估截断见 stubProbeTick 的 budgetPrefix）
+    }
+    // 写阶段：统一避让＋钳制
+    for (const g of geo) {
+        if (!done.has(g.c)) continue;
+        if (g.obstacles!.length) {
+            const { dx, tight } = stubAvoidShift({ left: g.left - g.half, right: g.left + g.half, top: g.top, bottom: g.top + g.h }, g.obstacles!, layerW);
+            if (tight) g.c.classList.add(STUB_TIGHT_CLASS);
+            else if (dx) g.c.style.left = g.left + dx + "px";
+        }
+        g.c.style.left = clampStubX(parseFloat(g.c.style.left), g.half, layerW) + "px";
+    }
+    return done;
+}
+
+/** 懒探测分帧循环：每帧最多 STUB_PROBE_BUDGET 个 chip（带内＝视口＋提前一圈，近者优先），时间预算
+ *  BATCH_BUDGET_MS 兜底；探完刷新显隐，没探完的下帧接着来；队列空自停（不常驻）。滚动/重画之后都
+ *  从这里过一遍——滚动本身不改变谁挡着谁，已探过的不会重探；提前一圈（PRE_PROBE_RINGS）让正常速度
+ *  滚动时 chip 滚进来之前就已避让到位（GitHub #85「先出后跳」） */
+function scheduleStubProbe(wl: WireLayer) {
+    if (wl.stubProbeRaf || wl.stubProbeIdle) return;
+    // 圈内补探挪到浏览器空闲时做（2026-12-19 审）：rAF 链会撞上打字停手后的重画帧（实测帧峰 55–67ms）。
+    // 有 requestIdleCallback 就挂空闲回调（timeout 500ms 保证一直忙也能轮到），预算取 deadline 剩余与
+    // BATCH_BUDGET_MS 的小的；没有 rIC 的环境退回 rAF 链。两条路都记在层上，disposeLayer 一律取消
+    const run = (deadline?: IdleDeadline) => {
+        wl.stubProbeRaf = 0;
+        wl.stubProbeIdle = 0;
+        const top = wl.scroller.scrollTop;
+        const view = { top, bottom: top + wl.scroller.clientHeight };
+        const picks = pickStubChipsToProbe(wl.stubs, view, STUB_PROBE_BUDGET);
+        if (!picks.length) return;
+        // 数量预算之上按预估成本（每 chip 3 采样点 ≈1.2ms）再用时间预算截一道
+        const n = budgetPrefix(picks.map(() => 1.2), BATCH_BUDGET_MS);
+        const batch = picks.slice(0, Math.max(1, n)); // 至少做 1 个：数量预算兜底，别空转
+        const chips = batch.map((p) => wl.stubs[p.rec]?.chips[p.chip]).filter(Boolean) as HTMLButtonElement[];
+        const layerW = wl.layer.clientWidth;
+        batch.forEach((p) => {
+            const rec = wl.stubs[p.rec];
+            if (!rec) return;
+            rec.probed = rec.probed ?? [false, false];
+            rec.probed[p.chip] = true;
+        });
+        const sliceMs = deadline ? Math.min(deadline.timeRemaining(), BATCH_BUDGET_MS) : BATCH_BUDGET_MS;
+        // 上置位补判（第九轮审：视口外跳过判定的 up chip 在这里补——探完统一写 top 再进避让，
+        // 先定上下置位再横向避让；判过就从挂起表删，重画重建 chip 后重新挂起从头判）
+        const flips: [HTMLButtonElement, number][] = [];
+        for (const c of chips) {
+            const bottom = upFlipPending.get(c);
+            if (bottom === undefined) continue;
+            upFlipPending.delete(c);
+            const w = c.offsetWidth, left = parseFloat(c.style.left), top = parseFloat(c.style.top);
+            if (w && probeChipObstacles(wl, { left: left - w / 2, top, w, h: 24 }).length) flips.push([c, bottom]);
+        }
+        for (const [c, bottom] of flips) c.style.top = bottom + 14 + "px";
+        const done = probeAndAvoidChipBatch(wl, chips, layerW, undefined, sliceMs);
+        // 时间预算里没轮到的标回未探（下一片重进队列）
+        picks.forEach((p) => {
+            const rec = wl.stubs[p.rec];
+            const chip = rec?.chips[p.chip];
+            if (chip && !done.has(chip) && rec.probed) rec.probed[p.chip] = false;
+        });
+        updateStubs(wl);
+        if (done.size < chips.length) scheduleStubProbe(wl); // 还有剩，下一片继续
+    };
+    if (typeof requestIdleCallback === "function") {
+        wl.stubProbeIdle = requestIdleCallback((deadline) => run(deadline), { timeout: 500 });
+    } else {
+        wl.stubProbeRaf = requestAnimationFrame(() => run());
+    }
+}
+
 function updateStubs(wl: WireLayer) {
     const top = wl.scroller.scrollTop;
     const view = { top, bottom: top + wl.scroller.clientHeight };
@@ -1744,6 +1941,7 @@ function updateStubs(wl: WireLayer) {
             if (chip.style.marginTop !== mtPx) chip.style.marginTop = mtPx;
         });
     }
+    scheduleStubProbe(wl); // 滚进来还没探过的 chip 从这里进懒探队列（滚动不改变遮挡，已探的不重探）
 }
 
 // ---------------------------------------------------------------------------
@@ -3324,6 +3522,8 @@ class MindWire {
         // 上面一并摘掉的还有本轮的层：事件监听和盯浮窗都赶在上面那次网络往返之前就开了，等的那会儿已经有编辑器建起了层。
         // 内存里的记录跟着拆，不然补画时还画在那层已经不在页面上的壳里，线永远出不来
         for (const [element, wl] of [...wireLayers]) disposeLayer(element, wl);
+        // 问索引的回执同理：上一代问到的不作数
+        indexMemo.clear();
 
         this.plugin.eventBus.on("open-menu-content", ({ detail }) => {
             // 单元格里右键时内核递来的是这一格的内层编辑器（events.protyle 记不到它），

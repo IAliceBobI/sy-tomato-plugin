@@ -18,9 +18,10 @@ function findReviewDialog(btn: HTMLElement): ReviewDialog | null {
     return dialogs.find((d) => d.element?.getAttribute("data-key") === "dialog-opencard" && d.element.contains(btn)) ?? null;
 }
 
-/** 渲染宿主名：.card__main=复习界面（Dialog/页签两种宿主都有），否则=编辑器 */
+/** 渲染宿主名：.card__main=复习界面（Dialog/页签两种宿主都有），否则=编辑器。
+ *  思源 3.9.0 的新复习界面没有 .card__main，会话根是 .card__v2-session（页签、浮窗、嵌入三种形态都是），一并算复习界面 */
 export function cardHostName(element: HTMLElement): "review" | "editor" {
-    return element.closest(".card__main") ? "review" : "editor";
+    return element.closest(".card__main, .card__v2-session") ? "review" : "editor";
 }
 
 /** 先关后跳：复习界面宿主=官方正门 destroy（openCardByData 重入同款）；编辑器宿主=仅聚焦原块。
@@ -29,7 +30,8 @@ export async function goOriginCloseFirst(btn: HTMLElement, origin: string, label
     const plugin = getTomatoPluginInstance();
     if (!plugin || !origin) return;
     let closed = false;
-    if (btn.closest(".card__main")) {
+    // 思源 3.9.0 的新复习界面（.card__v2-session）也走这条：开在浮窗里时 findReviewDialog 照样找得到（外层元素带 data-key）
+    if (btn.closest(".card__main") || btn.closest(".card__v2-session")) {
         const dialog = findReviewDialog(btn);
         if (dialog) {
             dialog.destroy();

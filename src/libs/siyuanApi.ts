@@ -9,7 +9,7 @@ import * as gconst from "./gconst";
 import { getDocBlocks } from "./docUtils";
 import { Siyuan, NewNodeID } from "./globals";
 import { timeUtil } from "./timeUtil";
-import { sleep } from "./miscUtils";
+import { mapLimit, sleep } from "./miscUtils";
 import { debugLog } from "./logUtils";
 import { cleanDivOnly } from "./blockUtils";
 import { IUILayoutTabSearchConfigTypes } from "./types";
@@ -98,11 +98,56 @@ export class DocCreateError extends Error {
 
 /** callFull 传输/响应形态层异常（区别于内核业务 {code,msg,data}，不参与三态吞错语义）：
  *  http=HTTP 404（端点被删形态=legacy 信号，contract §8）、badJson=2xx 响应非 JSON（同上）、
- *  network=fetch 本身失败（瞬态，不作 legacy 信号）。 */
+ *  network=fetch 本身失败（瞬态，不作 legacy 信号）。
+ *  emptyBody（只有 badJson 会是 true）：2xx 的正文去掉首尾空白后是空的。旧内核（3.8 及更早）对不存在的接口，
+ *  请求带 Accept-Encoding 时回的是「200 加空正文」而不是 404，闪卡模式判定（libs/flashMode.ts）靠它认「接口不存在」；
+ *  别的调用方不用管这个字段。 */
 export class EndpointTransportError extends Error {
-    constructor(msg: string, public kind: "network" | "http" | "badJson", public status = 0) {
+    constructor(
+        msg: string,
+        public kind: "network" | "http" | "badJson",
+        public status = 0,
+        public emptyBody: boolean = false,
+    ) {
         super(msg);
         this.name = "EndpointTransportError";
+    }
+}
+
+/** callFull 的「传输层出错不抛」版：断网、404、回的不是 JSON 折成 {code:-1, msg: 错误原文}，给回完整回包的
+ *  riff 封装用（addRiffCardsFull、reviewRiffCardByBlockIDFull）。别的回包一律原样交出，调用方拿到的一定是对象 */
+async function callFullAsResult(url: string, reqData: any): Promise<{ code?: number, msg?: string, data?: any }> {
+    try {
+        return await siyuan.callFull(url, reqData);
+    } catch (e) {
+        if (e instanceof EndpointTransportError) return { code: -1, msg: e.message };
+        throw e;
+    }
+}
+
+/** 闪卡页面标记的入口，由 libs/flashCardMarkDom.ts 加载时登记进来（registerCardMarkSync）。下面的老接口封装
+ *  addRiffCards、removeRiffCards 制卡、撤卡成功以后要靠它补页面标记和角标；那个文件（和判模式用的 flashMode.ts）
+ *  引着这个文件，这个文件不能再引回去——成环。所以这个文件里只留个槽，由那边自己来登记。
+ *  ⚠所以这个文件不能 import flashCardMarkDom.ts、flashMode.ts，以及引到它们的模块（flashApi.ts、reviewSurface.ts）：
+ *  登记是在那个文件的模块顶层做的，成了环的话这个文件的模块体可能排在它后面跑，槽还没初始化，整个插件装不进来。 */
+let cardMarkSync: { mark: (blockIDs: string[], isCard: boolean) => void; isV2Active: () => boolean } | null = null;
+
+/** flashCardMarkDom.ts 的模块顶层调一次。mark：按块号写、清页面标记（它自己判模式，不是确定的 v2-active 什么都不做）；
+ *  isV2Active：现在是不是确定的 v2-active（思源 3.9.0 的新闪卡在用） */
+export function registerCardMarkSync(mark: (blockIDs: string[], isCard: boolean) => void, isV2Active: () => boolean): void {
+    cardMarkSync = { mark, isV2Active };
+}
+
+/** 老接口制卡、撤卡成功后补页面标记和角标（思源 3.9.0：接口制的卡页面上不会自己出金条和角标）。只在这会儿是确定的
+ *  v2-active 才做；那个文件没加载（槽空着）就什么都不做。刷不了只记日志：卡已经做成、撤掉了，页面上的事没跟上
+ *  不能让调用方以为整件事失败了 */
+function syncCardMarkAfterLegacyRiff(blockIDs: string[], isCard: boolean): void {
+    const ids = [...new Set((blockIDs ?? []).filter(id => !!id))];
+    if (ids.length === 0 || !cardMarkSync?.isV2Active()) return;
+    try {
+        cardMarkSync.mark(ids, isCard);
+    } catch (error) {
+        debugLog("flashApi", `老接口${isCard ? "制卡" : "撤卡"}以后补页面标记没成：${error}`, "flashapi");
     }
 }
 
@@ -279,6 +324,10 @@ async function resolveParentChain(
 
 /** 读块属性的接口（getBlockAttrs / getBlockAttrsOrNull 共用） */
 const BLOCK_ATTRS_URL = "/api/attr/getBlockAttrs";
+/** 设块属性的接口 */
+const SET_BLOCK_ATTRS_URL = "/api/attr/setBlockAttrs";
+/** 让思源重画角标时一次最多几个块一起发（一个块一次请求） */
+const BADGE_REDRAW_AT_ONCE = 4;
 
 export const siyuan = {
     async pushMsg(msg: string, timeoutMs = 7000) {
@@ -437,10 +486,19 @@ export const siyuan = {
         }
         if (resp.status === 404) throw new EndpointTransportError(`HTTP 404 ${url}`, "http", 404);
         if (!resp.ok) return { code: resp.status, msg: `HTTP ${resp.status} ${url}` }; // 5xx 等=普通 code≠0 失败
+        // 2xx 的先把正文读成文字、再自己解析，不用 resp.json()：解析不了的时候要带上「正文是不是空的」
+        // （emptyBody）——json() 失败以后正文已经用掉了，读不回来。解析出来什么就交什么，跟 resp.json() 一样
+        let text: string;
         try {
-            return await resp.json() as { code?: number; msg?: string; data?: any };
+            text = await resp.text();
         } catch (e) {
+            // 正文没读出来（连接中途断了之类）：不知道空不空，不带「空正文」标记
             throw new EndpointTransportError(`non-JSON response from ${url}`, "badJson", resp.status);
+        }
+        try {
+            return JSON.parse(text) as { code?: number; msg?: string; data?: any };
+        } catch (e) {
+            throw new EndpointTransportError(`non-JSON response from ${url}`, "badJson", resp.status, text.trim() === "");
         }
     },
     transSetAttrViewColWrap(avID: string, blockID: string, colID: string, wrap = true) {
@@ -901,7 +959,32 @@ export const siyuan = {
         return siyuan.call("/api/block/getBlockDOM", { id });
     },
     async setBlockAttrs(id: string, attrs: AttrType) {
-        return siyuan.call("/api/attr/setBlockAttrs", { id, attrs });
+        return siyuan.call(SET_BLOCK_ATTRS_URL, { id, attrs });
+    },
+    /** 让思源把自己的闪卡角标按页面上的标记重画一遍（块右下角那个闪卡小图标，点开是官方菜单；思源 3.9.0 才有）。
+     *  番茄加卡、撤卡以后调（libs/flashCardMarkDom.ts 的 syncCardMark 写完页面标记接着调它）。
+     *  为什么叫得动：角标只有思源自己画。接口加卡、撤卡以后它不会自己重画，能从插件这头叫动它的只有「设块属性」这个
+     *  接口——设完内核往前端推一条 updateAttrs，前端处理到这个块时顺手按页面上的 data-flashcard-source 重画角标
+     *  （app/src/protyle/wysiwyg/transaction.ts:1152-1276；内核侧 kernel/model/blockial.go 的 SetBlockAttrs 末尾
+     *  pushBlockAttrs）。属性传空就是什么都不改：2026-12-14 在 3.9.0 的测试实例上量过，文档文件没被重写、块的 updated
+     *  没变，角标当场出、点开是官方菜单，撤卡后调一次它自己把角标摘掉。
+     *  ⚠别拿「发一笔空的 setAttrs 事务」顶替：事务回放到前端还是叫 setAttrs，前端那段重画只认 updateAttrs，量过不出角标。
+     *  ⚠别用批量接口 batchSetBlockAttrs：它会无条件把文档重写一遍。
+     *  一个块一次请求，一次最多 BADGE_REDRAW_AT_ONCE 个一起发；哪个发不成只记日志、不抛。空数组不发请求。
+     *  只能在确定的 v2-active 下调（调用处判）：3.8 上没有角标，也不用发。 */
+    async redrawFlashcardBadges(blockIDs: string[]): Promise<void> {
+        const ids = [...new Set((blockIDs ?? []).filter(id => !!id))];
+        if (ids.length === 0) return;
+        await mapLimit(ids, BADGE_REDRAW_AT_ONCE, async (id) => {
+            try {
+                const resp = await siyuan.callFull(SET_BLOCK_ATTRS_URL, { id, attrs: {} });
+                if (resp.code !== 0) {
+                    debugLog("flashApi", `让思源重画角标没成：块 ${id}，内核回 code=${resp.code} ${resp.msg ?? ""}`, "flashapi");
+                }
+            } catch (error) {
+                debugLog("flashApi", `让思源重画角标没成：块 ${id}，${error}`, "flashapi");
+            }
+        });
     },
     transbatchSetBlockAttrs(blockAttrs: { id: string, attrs: AttrType }[]) {
         return blockAttrs.map(b => {
@@ -1410,7 +1493,19 @@ export const siyuan = {
         return op;
     },
     async addRiffCards(blockIDs: Array<string>, deckID = Constants.QUICK_DECK_ID): Promise<AddRiffCards> {
-        return siyuan.call("/api/riff/addRiffCards", { blockIDs, deckID });
+        const ret = await siyuan.call("/api/riff/addRiffCards", { blockIDs, deckID });
+        // 制成了才补页面标记和角标（里面只在这会儿是确定的 v2-active 才做，3.8 上什么都不动）。siyuan.call 内核拒绝回 null、
+        // 断网回 undefined，都算没成
+        if (ret) syncCardMarkAfterLegacyRiff(blockIDs, true);
+        return ret;
+    },
+    /** 和 addRiffCards 同一个请求，但回完整回包 {code,msg,data}：内核回 code≠0 时把回包原样交出（老的回 null），
+     *  调用方拿得到拒绝的原话。不抛：传输层出错（断网、404、回的不是 JSON）回 {code:-1, msg: 错误原文}。
+     *  3.8 及更早也走它，行为和老封装逐条对得上（设计稿 01 的 2.2 末尾那张表） */
+    async addRiffCardsFull(blockIDs: string[], deckID = Constants.QUICK_DECK_ID): Promise<{ code?: number, msg?: string, data?: any }> {
+        const resp = await callFullAsResult("/api/riff/addRiffCards", { blockIDs, deckID });
+        if (resp.code === 0) syncCardMarkAfterLegacyRiff(blockIDs, true);    // 制成了才补页面标记和角标（只在 v2-active 下做）
+        return resp;
     },
     async skipReviewRiffCard(cardID: string, deckID = Constants.QUICK_DECK_ID) {
         return siyuan.call("/api/riff/skipReviewRiffCard", { cardID, deckID });
@@ -1427,6 +1522,20 @@ export const siyuan = {
         if (card) {
             return siyuan.reviewRiffCard(card.riffCardID, rating, deckID);
         }
+    },
+    /** 和 reviewRiffCardByBlockID 同一套两步（先按块查卡号、再打 /api/riff/reviewRiffCard），但回完整回包
+     *  {code,msg,data}：内核回 code≠0 时原样交出（老的回 null），调用方拿得到拒绝的原话（比如今天的名额用完了）。
+     *  不抛的规矩：评分请求在传输层出错（断网、404、回的不是 JSON）回 {code:-1, msg: 错误原文}；
+     *  块上没有卡回 {code:-1, msg:"no riff card on block <块ID>"}，不发评分请求；
+     *  按块查卡号那一步请求失败照老样子抛（老的在 all.get 上抛 TypeError，这里改成一句明确的 throw，后面的一样不跑）。
+     *  3.8 及更早也走它，行为和老封装逐条对得上（设计稿 01 的 2.2 末尾那张表） */
+    async reviewRiffCardByBlockIDFull(blockID: string, rating: number): Promise<{ code?: number, msg?: string, data?: any }> {
+        const all = await siyuan.getRiffCardsByBlockIDs([blockID]);
+        if (!all) throw new Error(`按块查卡号失败，评不了卡：块 ${blockID}`);
+        // 取法和上面一样：滤掉内核给无卡块补的占位条目（riffCardID=""，□7），取最后一张
+        const card = (all.get(blockID) ?? []).filter(c => !!c.riffCardID).slice().pop();
+        if (!card) return { code: -1, msg: `no riff card on block ${blockID}` };
+        return callFullAsResult("/api/riff/reviewRiffCard", { cardID: card.riffCardID, rating, deckID: Constants.QUICK_DECK_ID });
     },
     async getRiffCards(page = 1, pageSize = 1000, deckID = ""): Promise<GetCardRet> {
         if (page <= 0) throw Error("页码必须大于等于1")
@@ -1448,7 +1557,11 @@ export const siyuan = {
                 return { id: card.riffCardID, due: block.due };
             });
         }).filter(c => !!c).flat();
-        return siyuan.batchSetRiffCardsDueTimeByCardID(cardDues);
+        // 滤掉卡号是空串的条目：块上没卡时 getRiffCardsByBlockIDs 回的是内核补的占位条目（riffCardID=""，□7）。
+        // 思源 3.9.0 的 /api/riff/batchSetRiffCardsDueTime 遇到空卡号整批回 code:-1（legacy flashcard ID is
+        // required），一批里混一个没卡的块，有卡的那些也改不成；3.8 及更早对空卡号是跳过这一条，滤掉不改变结果
+        const realCardDues = cardDues.filter(c => !!c.id);
+        return siyuan.batchSetRiffCardsDueTimeByCardID(realCardDues);
     },
     async batchSetRiffCardsDueTimeByCardID(cardDues: { id: string, due: string }[]) {
         // "due": "20240224214412"
@@ -1483,7 +1596,17 @@ export const siyuan = {
     },
     async removeRiffCards(blockIDs: Array<string>, deckID = "") {
         if (!blockIDs || blockIDs.length == 0) return null;
-        return siyuan.call("/api/riff/removeRiffCards", { deckID, blockIDs });
+        const req = { deckID, blockIDs };
+        // 3.8 及更早原样。v2-active 下同一个请求改拿完整回包：撤成了（code 0）才清页面标记、摘角标——
+        // siyuan.call 成败都回 null，分不出来。没撤成的照 siyuan.call 的样子告警一声、回 null，回给调用方的还是 null
+        if (!cardMarkSync?.isV2Active()) return siyuan.call("/api/riff/removeRiffCards", req);
+        const resp = await callFullAsResult("/api/riff/removeRiffCards", req);
+        if (resp.code !== 0) {
+            warnP5Throttled(resp.code, resp.msg ?? "", req, "/api/riff/removeRiffCards");
+            return null;
+        }
+        syncCardMarkAfterLegacyRiff(blockIDs, false);
+        return resp.data ?? null;
     },
     async updateEmbedBlock(id: string, content: string) {
         return siyuan.call("/api/search/updateEmbedBlock", { id, content });

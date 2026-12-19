@@ -1,14 +1,16 @@
 // RiffNumberBox —— 闪卡编号（GitHub issue #84：卡多时方便定位与编辑）。
 //
 // 形态两处（单一开关 cardBoxRiffNumber「显示闪卡编号」控制，默认关）：
-// 1. 块编号：每个闪卡块（IAL 有 custom-riff-decks）左上角小灰色圆圈序号。
+// 1. 块编号：每个闪卡块（IAL 有 custom-riff-decks；思源 3.9.0 新机制下另认块元素上的
+//    data-flashcard-source，见文末「思源 3.9.0 新机制」一段）左上角小灰色圆圈序号。
 //    编号=全文顺序号（#84 三轮修正）：打开文档时读 .sy 块树（/api/file/getFile）
 //    DFS 滤持卡块得有序 id 表（Children 数组序=文档顺序，文档顺序唯一可靠源——
 //    blocks 表 sort 列恒 10、getTreeRiffCards 卡序=deck 存储序，均不可用；.sy 每
 //    块 Properties 即 IAL 直接判卡，子文档独立文件天然不含），在场块一律查表取
 //    号。旧实现按在场 DOM 连号——编辑器动态加载只挂载视口附近块，长文档滚动换
 //    批就重排错号（上滚接号、进度条跳转从 1 重编），查表后滚到哪段号都是全文
-//    口径稳定号。失效：custom-riff-decks 属性突变（制卡/删卡/属性行重写）标脏
+//    口径稳定号。失效：制卡属性突变（custom-riff-decks、data-flashcard-source；
+//    制卡/删卡/属性行重写）标脏
 //    重拉 + 在场号序非单调递增兜底（移动块不改属性、childList 与滚动加载同源不
 //    可区分，靠序关系检测）。口径=一个闪卡块占一个号（不论该块几张卡）；嵌套闪
 //    卡（列表父子块都是卡）按 DFS 序一并连号。仅编辑器内显示——复习界面/悬浮预
@@ -16,7 +18,7 @@
 //    （isCardUI 判定复用）。
 // 2. 标题栏总数：文档标题属性行（.protyle-title .protyle-attr）显示本文档闪卡
 //    总数（iconNumber + N，tooltip 说明口径）。口径=内核 getTreeRiffCards 的
-//    total——官方复习界面「文档卡数」同款：含子文档、按张计数（一块可有多张卡：
+//    total（思源 3.9.0 新机制下换成 countCardsByDoc，口径相同）——官方复习界面「文档卡数」同款：含子文档、按张计数（一块可有多张卡：
 //    图片挖空/一块多卡组）。#84 二轮修复：旧实现按 DOM 已挂载块数（noOf.size）
 //    计数，长文档动态加载下未挂载块漏计+一块多卡按 1 计，双双偏少。总数与编号表
 //    同一次异步拉取、同缓存条目，失效只看 rootID+标脏（#84 三轮：旧按 rootID+
@@ -38,7 +40,22 @@
 // 深观察 attributeFilter 收窄同 CardPriorityBox；自派发回调 300ms trailing
 // debounce 后对全部打开编辑器重排）。重排走 diff（同代徽标值不变零写入、跨代/
 // 失宿主才摘挂），稳定态零 DOM 写入=observer 不自激。
+//
+// 思源 3.9.0 新机制（v2-active）下的分流（设计 01 的 3.1、02 的 22-24 行；3.8 及更早
+// 一行不变，老路都是原代码原样包进箭头函数）：
+//  · 页面上选卡块：不再写死 [custom-riff-decks]，换成 cardBlockSelector()——每次扫的时候
+//    现取（判法跟着模式的结论走：新做的卡块上只有 data-flashcard-source="true"，没有旧属性）；
+//    观察器 attributeFilter 多放行 data-flashcard-source（内核右键「块闪卡」制卡、官方取消制卡、
+//    番茄自己改标记都只动这个属性，不放行的话制了卡编号和标题栏总数都不动）。
+//  · 「哪些块是卡」、标题栏总数：.sy 文件的 Properties 里只有升级前的老属性，新接口制的卡
+//    在里面看不出来——新路上改问接口（queryCardsByDoc / countCardsByDoc，带三开关：升级前按
+//    属性连号、总数里暂停搁置的卡照样算，默认口径不回它们会断号）。.sy 的 DFS 照旧，只是
+//    「在卡块集合里」才连号。
+//  · 认卡照旧靠块元素上的属性、不另加订阅、不加校正（12-14 主会话定的）：官方复习界面移除卡
+//    以后块上的标记要留到文档重渲染，纠错归模块 7（它改了标记 → 这边的观察器标脏 → 重排时
+//    摘徽标、后面的号往前挪，编号表和标题栏总数趁这次重排重新问接口）。
 import { IProtyle, Protyle } from "siyuan";
+import type { EventBus } from "siyuan";
 import { EventType, events } from "./libs/Events";
 import { getOpenedEditors, icon, isBacklinkUI, isCardUI, isPopoverUI, isSearchUI } from "./libs/utils";
 import { cardBoxCheckbox, cardBoxRiffNumber } from "./libs/stores";
@@ -46,6 +63,12 @@ import { tomatoI18n } from "./tomatoI18n";
 import { debugLog } from "./libs/logUtils";
 import { siyuan } from "./libs/siyuanApi";
 import { CUSTOM_RIFF_DECKS, TOMATO_BK_IGNORE } from "./libs/gconst";
+import { cardBlockSelector } from "./libs/flashCardMarkDom";
+import { onFlashModeChanged, withV2 } from "./libs/flashMode";
+import { countCardsByDoc, queryCardsByDoc, THREE_SWITCHES_ON } from "./libs/flashApi";
+
+/** 块元素上的卡源标记（思源 3.9.0 新机制的页面标记，libs/flashCardMarkDom.ts 同名常量） */
+const FLASHCARD_SOURCE_ATTR = "data-flashcard-source";
 
 // 代际标记（TitleRiffBox.ts 同款配方）：插件 reload 整轮重跑模块顶层，旧实例
 // in-flight（debounce 落地）handler 可能在新实例清场之后注入——徽标/总数带代际
@@ -73,8 +96,15 @@ function injectRiffNoStyle() {
     style.textContent = `
 /* 含编号徽标的闪卡块属性行常显：内核属性行基线 opacity:0（_attr.scss:6，hover
    才显），徽标要求常显——父级透明度合成子元素无法穿透，必须整行 opacity:1；
-   同行原生书签/命名图标随之常显的副作用与 cardPriBarPos 非默认档先例一致 */
-div[custom-riff-decks] > .protyle-attr:has(.tomato-riff-no) {
+   同行原生书签/命名图标随之常显的副作用与 cardPriBarPos 非默认档先例一致。
+   下面三条规则都是「老选择器留着、并列加一份 div[data-flashcard-source="true"]」：
+   思源 3.9.0 新机制下新做的卡块上只有这个卡源标记、没有 custom-riff-decks，只写老选择器
+   的话徽标挂上了样式也不命中（不常显、不靠左）。样式表里写不了运行时的判法，不走
+   cardBlockSelector()；3.8 及更早的页面上没有这个属性，并列的那份自然不命中。
+   徽标只挂在卡块上（选择器里的 :has(.tomato-riff-no) 限定了），取消过制卡的块
+   （data-flashcard-source="false"）上没有徽标，这两份都不命中 */
+div[custom-riff-decks] > .protyle-attr:has(.tomato-riff-no),
+div[data-flashcard-source="true"] > .protyle-attr:has(.tomato-riff-no) {
     opacity: 1 !important;
 }
 /* 重锚块左上恒定（#84 三轮）：left:0 right:auto，top 保持内核 -12px 悬空块上
@@ -83,7 +113,8 @@ div[custom-riff-decks] > .protyle-attr:has(.tomato-riff-no) {
    CardPriorityBar 按钮条（mount 恒 appendChild 行尾）自然排在徽标右侧同处左上
    区，cardPriBarPos=left-top 档条规则与本品同向 left:0 无冲突；right 档（默认，
    零注入）下条随行到左上=该组合的已知行为变化 */
-div[custom-riff-decks] > .protyle-attr:has(.tomato-riff-no) {
+div[custom-riff-decks] > .protyle-attr:has(.tomato-riff-no),
+div[data-flashcard-source="true"] > .protyle-attr:has(.tomato-riff-no) {
     left: 0 !important;
     right: auto !important;
 }
@@ -93,7 +124,8 @@ div[custom-riff-decks] > .protyle-attr:has(.tomato-riff-no) {
    且 line-height:1 行盒内基线偏上；改 inline-block + text-align:center（行盒
    撑满内容区，字形水平居中）+ line-height 16px（行盒高于 15px 容器，字形随
    half-leading 下沉，Range 实测 topGap 3.0/bottomGap 2.0 视觉居中） */
-div[custom-riff-decks] > .protyle-attr > .tomato-riff-no {
+div[custom-riff-decks] > .protyle-attr > .tomato-riff-no,
+div[data-flashcard-source="true"] > .protyle-attr > .tomato-riff-no {
     display: inline-block;
     text-align: center;
     min-width: 15px;
@@ -130,6 +162,8 @@ class RiffNumberBox {
     private sweepTimer: ReturnType<typeof setTimeout> | null = null;
     /** 开关 store 订阅注销器（onunload 收尾） */
     private unsubSwitch: (() => void) | null = null;
+    /** 模式变化订阅注销器（onunload 收尾；插件卸载、重载时思源销毁总线，回调本来也会失效） */
+    private unsubMode: (() => void) | null = null;
     /** onunload 置位：in-flight 总数请求落地前先查，卸载后不再触 DOM（防停用后回调
      *  把总数徽标又注回来；reload 场景另由模块代际守卫兜底） */
     private dead = false;
@@ -163,13 +197,17 @@ class RiffNumberBox {
             }
         });
         // 块级变化（制卡/取消制卡属性变化、插块/删块/内核重渲染重写属性行）→ 重排。
-        // attributeFilter 只放行制卡属性收窄 attributes 噪音（CardPriorityBox 同款）；
+        // attributeFilter 只放行两个制卡属性收窄 attributes 噪音（CardPriorityBox 同款）；
         // 回调不区分目标区域——重排只对打开的页签编辑器做，复习界面/预览内的变化
         // 天然不消费；自挂徽标也触发 childList，diff 稳定态零写入即收敛。
         // attributes 突变=卡集合/顺序可能已变，编号表+总数全量标脏（#84 三轮：在场
         // DOM 推不出全文状态，必须重拉内核；mutation target 反查所属编辑器不可靠，
         // 制卡低频全量标脏代价可接受）。纯 childList（滚动加载/普通插删块）不标脏
-        // ——新卡块由 renumber 单调性兜底，滚动零重查
+        // ——新卡块由 renumber 单调性兜底，滚动零重查。
+        // data-flashcard-source 是思源 3.9.0 的卡源标记：新机制下制卡、取消制卡（内核右键菜单、
+        // 官方复习界面移除卡后的校正、番茄自己改标记）只动它、不动 custom-riff-decks，不放行的话
+        // 页面上制了卡编号和标题栏总数都不动。3.8 及更早的块上没有这个属性，等于没加。
+        // 回调不按属性名滤（attributeFilter 放行了就算），不用像 CardPriorityBox 那样改回调条件
         this.observer = new MutationObserver(muts => {
             if (!cardBoxRiffNumber.get()) return;
             if (muts.some(m => m.type === "attributes")) {
@@ -182,8 +220,21 @@ class RiffNumberBox {
             }, 300);
         });
         this.observer.observe(document.body, {
-            attributes: true, attributeFilter: [CUSTOM_RIFF_DECKS], childList: true, subtree: true
+            attributes: true, attributeFilter: [CUSTOM_RIFF_DECKS, FLASHCARD_SOURCE_ATTR], childList: true, subtree: true
         });
+        // 认卡判法跟着模式的结论走（cardBlockSelector：还没结论时按 v2 判，落定成别的判法会换选择器；
+        // 接口走哪条路同理）。插件刚加载那几十毫秒还没有结论，那会儿扫出来的、拉出来的要等结论落定
+        // 以后纠正：模式一变（头一次从没探到探到也算）就把缓存全量标脏、重排一遍——renumber 按当时的
+        // 判法把不该在的徽标摘掉，标脏的编号表和总数重问一遍。
+        // onload() 不带插件实例（index.ts 的装载清单就是无参调的）：事件总线从 window 上番茄自己挂的
+        // 插件实例拿（装载清单排在设置读完以后，那时已经挂好）。拿不到就不订，只少这一道重扫
+        const bus = (window as { tomato_zZmqus5PtYRi?: { pluginInstance?: { eventBus?: EventBus } } })
+            .tomato_zZmqus5PtYRi?.pluginInstance?.eventBus;
+        if (bus) {
+            this.unsubMode = onFlashModeChanged(bus, () => this.onFlashModeChanged());
+        } else {
+            debugLog("riffno.onload", "拿不到插件事件总线：不订模式变化（只少一道重扫）", "riffno");
+        }
         // reload 清残留后主动补挂：不切页签/不点编辑器就没有 protyle 事件，编号不会
         // 自己回来（TitleRiffBox resweep 同款；属性行未就绪的编辑器随下次事件再试）
         this.sweepOpenedEditors("reload-resweep");
@@ -203,6 +254,8 @@ class RiffNumberBox {
         this.dead = true; // 先闸住 in-flight 总数回调，再清场
         this.unsubSwitch?.();
         this.unsubSwitch = null;
+        this.unsubMode?.();
+        this.unsubMode = null;
         this.observer?.disconnect();
         this.observer = null;
         if (this.sweepTimer) {
@@ -218,6 +271,16 @@ class RiffNumberBox {
         for (const ed of getOpenedEditors()) {
             this.handleProtyle(ed.protyle, eventType);
         }
+    }
+
+    /** 模式落定、或者变了（onFlashModeChanged 的回调；通知来的时候模式缓存已经是新值）：
+     *  页面上选卡块的判法、接口走哪条路都跟着模式的结论走，没结论那会儿按 v2 判。所以把所有
+     *  编辑器的缓存全量标脏、重排一遍——徽标按新判法该摘的摘（宿主不再是卡块），标脏的编号表
+     *  和标题栏总数重问一遍。标脏那一下徽标会先全摘、新的表落地再挂回来（和制卡标脏同一个流程） */
+    private onFlashModeChanged() {
+        for (const c of this.riffTotalCache.values()) c.dirty = true;
+        this.sweepOpenedEditors("flash-mode-changed");
+        debugLog("riffno.mode", "模式变了：编号表和总数全量标脏重排", "riffno");
     }
 
     /** detail=事件 detail 或 Protyle 包装类（结构同构，均以 .protyle 取 IProtyle）。
@@ -251,10 +314,13 @@ class RiffNumberBox {
         // 在场卡块按 data-node-id 查表取号（DOM 顺序遍历只取元素，号不来自 DOM 序）；
         // 同时校验在场号序随 DOM 序严格递增（动态加载=全文序的连续子序列，嵌套父子
         // 卡与截断边缘都保持单调）——非单调=全文顺序已变（移动块不改 custom-riff-
-        // decks、childList 与滚动加载同源，attributes 标脏抓不到），置脏走重拉自愈
+        // decks、childList 与滚动加载同源，attributes 标脏抓不到），置脏走重拉自愈。
+        // 选卡块用 cardBlockSelector()、每次扫现取、不存成常量：判法跟着模式的结论走
+        // （思源 3.9.0 新机制下新做的卡块上只有 data-flashcard-source="true"）。
+        // 「宿主已经不是卡」也是靠它认的：没被选到的块不进 noOf，下面第 1 步就把徽标摘掉
         const noOf = new Map<HTMLElement, number>();
         let lastNo = 0, monotonic = true;
-        for (const b of wysiwyg.querySelectorAll(`[${CUSTOM_RIFF_DECKS}]`) as NodeListOf<HTMLElement>) {
+        for (const b of wysiwyg.querySelectorAll(cardBlockSelector()) as NodeListOf<HTMLElement>) {
             const id = b.getAttribute("data-node-id");
             const n = id && order ? order.get(id) : undefined;
             if (n == null) continue; // 表未就绪/新制卡未刷新/孤儿行，表到或刷新后 sweep 补挂
@@ -382,12 +448,17 @@ class RiffNumberBox {
         attrRow.appendChild(cnt);
     }
 
-    /** 一次拉齐全文编号表+标题栏总数：总数=getTreeRiffCards 的 total（官方复习口径，
-     *  page=1/pageSize=1 只取 total 不拉卡列表）；编号表=SQL 查文档 path（1 行轻查）
-     *  + /api/file/getFile 读 .sy 块树原文 DFS——文档顺序唯一可靠源（blocks 表 sort
-     *  列恒 10 不承载顺序、getTreeRiffCards 卡序=deck 存储序，均不可用，2026-11-15
-     *  #84 三轮实测实锤）；.sy 每块 Properties 即 IAL，custom-riff-decks 在场即卡块，
+    /** 一次拉齐全文编号表+标题栏总数。总数=官方复习口径（含子文档、按张计）：老路取
+     *  getTreeRiffCards 的 total（page=1/pageSize=1 只取 total 不拉卡列表）。编号表=SQL 查文档
+     *  path（1 行轻查）+ /api/file/getFile 读 .sy 块树原文 DFS——文档顺序唯一可靠源（blocks 表
+     *  sort 列恒 10 不承载顺序、getTreeRiffCards 卡序=deck 存储序，均不可用，2026-11-15 #84 三轮
+     *  实测实锤）；「哪些块是卡」老路看 .sy 每块 Properties（即 IAL）里有没有 custom-riff-decks，
      *  不必再查 attributes 表。子文档是独立 .sy 文件天然不含（与在场 DOM 同域）。
+     *  思源 3.9.0 新机制（v2-active）下这两样换问新接口，老路都是原代码原样包进 withV2：
+     *  · 总数 countCardsByDoc（含子文档、按张、带三开关，对齐老 getTreeRiffCards 的 total）；
+     *  · 「哪些块是卡」queryCardsByDoc 的块号集合——.sy 的 Properties 里只有升级前的老属性，
+     *    新接口制的卡看不出来；新路上 DFS 照旧，块 ID 在集合里才连号（只有属性、不是卡的块不再有号）。
+     *  新路抛错不退回老路（withV2 的规矩）：走下面同一个 catch，删缓存、下次事件重试。
      *  落地三重守卫：dead（onunload 后不触 DOM）、模块代际（reload 后新实例已清场
      *  重挂，旧实例 in-flight 落地会注回旧代徽标→丢弃）、seq（同编辑器更新请求已顶
      *  掉本次→交给新请求落地）。落地清 dirty（读的是落盘文件，事务提交即写）写缓存
@@ -398,9 +469,11 @@ class RiffNumberBox {
     private async fetchDocRiff(edKey: HTMLElement, rootID: string, seq: number) {
         const gen = Number(RIFF_NO_GEN);
         try {
-            const [totalRet, pathRows] = await Promise.all([
-                siyuan.getTreeRiffCards(rootID, 1, 1),
+            const [totalRet, pathRows, cardBlockIDs] = await Promise.all([
+                withV2(() => countCardsByDoc(rootID).then(total => ({ total })), () => siyuan.getTreeRiffCards(rootID, 1, 1)),
                 siyuan.sql(`select box, path from blocks where id='${rootID}' limit 1`),
+                // 老路回 null：buildRiffOrder 照原来的判法（.sy 的 Properties 里有没有 custom-riff-decks）
+                withV2(() => queryCardsByDoc(rootID, THREE_SWITCHES_ON).then(cs => new Set(cs.map(c => c.blockID))), async () => null),
             ]);
             const pathRow = (pathRows ?? [])[0] as { box?: string; path?: string } | undefined;
             if (!pathRow?.box || !pathRow?.path) throw new Error(`no doc path row: ${JSON.stringify(pathRows)}`);
@@ -429,7 +502,7 @@ class RiffNumberBox {
                 return;
             }
             entry.count = total;
-            entry.order = buildRiffOrder(syTree);
+            entry.order = buildRiffOrder(syTree, cardBlockIDs);
             entry.pending = false;
             entry.dirty = false;
             debugLog("riffno.doc", `doc=${rootID} total=${total} order=${entry.order.size}`, "riffno");
@@ -443,12 +516,18 @@ class RiffNumberBox {
 }
 
 /** 全文卡块有序表（纯函数，.sy 块树→id→全文序号）：Children 数组序即文档顺序（DOM
- *  树就是它的展开），DFS 滤 Properties 含 custom-riff-decks 的块连号。嵌套父子卡天
- *  然父先子后；Properties 键原样存 IAL 键名（连字符原样，2026-11-15 实测） */
-function buildRiffOrder(syTree: unknown): Map<string, number> {
+ *  树就是它的展开），DFS 滤卡块连号。嵌套父子卡天然父先子后；Properties 键原样存 IAL
+ *  键名（连字符原样，2026-11-15 实测）。
+ *  「哪些块是卡」两种判法：cardBlockIDs 传了集合（思源 3.9.0 新机制 v2-active，问接口得来的
+ *  这篇文档的卡块号）就看块 ID 在不在集合里——.sy 的 Properties 里只有升级前的老属性，新接口
+ *  制的卡看不出来；没传（null，3.8 及更早）照原来的判法：Properties 含 custom-riff-decks。
+ *  导出给单测 */
+export function buildRiffOrder(syTree: unknown, cardBlockIDs: Set<string> | null = null): Map<string, number> {
     const out = new Map<string, number>();
     const walk = (node: any) => {
-        if (node?.Properties?.[CUSTOM_RIFF_DECKS] != null) out.set(String(node.ID), out.size + 1);
+        if (cardBlockIDs) {
+            if (cardBlockIDs.has(String(node?.ID))) out.set(String(node.ID), out.size + 1);
+        } else if (node?.Properties?.[CUSTOM_RIFF_DECKS] != null) out.set(String(node.ID), out.size + 1);
         for (const c of node?.Children ?? []) walk(c);
     };
     walk(syTree);

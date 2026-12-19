@@ -8,6 +8,8 @@ import { readingAdd2Card, readingPointPerDoc } from "./stores";
 import { buildRPCardBlockMD, buildRPCardContent, mergeReadingPoints, siblingReadatBlocks, type RPEntry, type RPSQLRow, type RPRootAttrRow } from "./readingPointCore";
 import { supportsReadingPointBlock } from "../readingPointCardRender";
 import { debugLog } from "./logUtils";
+import { withV2 } from "./flashMode";
+import { addCards, lastCardOfBlock, preAddCheck, reviewHardThenSetDue, ymdHmsToMs, type PreAddCheck } from "./flashApi";
 
 // 阅读点数据层（readpoint 战役重写，spec：docs/tomato-reading-point-spec.md）：
 // 新模型=原文块直挂 custom-tomato-readat 属性（值=时间戳），每文档一个；老模型=超级块挂
@@ -65,10 +67,29 @@ async function addPointCard(blockID: string, ts: string, reuseCardID = "", reuse
     await addOriginPointCard(blockID, ts);
 }
 
-/** v5.7.3 现状：原文块直入卡（<3.8.3 唯一路径；3.8.3+ 插块失败的回落路径） */
+/** v5.7.3 现状：原文块直入卡（<3.8.3 唯一路径；3.8.3+ 插块失败的回落路径）。
+ *  思源 3.9.0 新机制（v2-active）下加卡前多两道（设计 02 的 35 行）：①先查这块上有没有活卡——原文块上可能已经有用户自己
+ *  制的卡，旧接口再加一次会把它带进内置卡包（以后摘卡会把用户的卡整张删掉），尾链还会改它的排期；有的话不加卡、也不走尾链
+ *  （被摘过的块不拦，addCards 把原卡救活）。升级前这条路不查，块上原有的卡会被尾链再评一次 Hard、再改期；现在不碰，是有意改掉的。
+ *  ②加卡走 addCards。3.8 及更早：查卡那步回 null、两道都不进，加卡走老路原样 */
 async function addOriginPointCard(blockID: string, ts: string) {
-    const added = await siyuan.addRiffCards([blockID]);
-    // siyuan.call 吞 code!=0 返 null 不 throw：判 null 打失败点，不拖垮设点主链
+    // 查卡那一步用 try/catch 兜住：抛错当这次不加卡（这条链的规矩是「判空打失败点，不拖垮设点主链」）
+    let pre: PreAddCheck | null = null;
+    try {
+        pre = await withV2(() => preAddCheck([blockID]), () => null);
+    } catch (e) {
+        debugLog("rp_card_fail", `${blockID} preAddCheck ${e}`, "readpoint");
+        return;
+    }
+    if (pre?.active.length) {
+        debugLog("rp_card_fail", `${blockID} 原文块上已有活卡，不重复加`, "readpoint");
+        return;
+    }
+    // 两边都回「做没做成」。siyuan.call 吞 code!=0 返 null 不 throw：判空打失败点，不拖垮设点主链
+    const added = await withV2(
+        () => addCards([blockID]).then(r => r.added.length > 0),
+        () => siyuan.addRiffCards([blockID]).then(x => !!x),
+    );
     if (!added) {
         debugLog("rp_card_fail", `${blockID} addRiffCards null`, "readpoint");
         return;
@@ -79,9 +100,7 @@ async function addOriginPointCard(blockID: string, ts: string) {
     setTimeout(() => {
         void (async () => {
             try {
-                // Rating: 2=Hard（内核 Again=1/Hard=2/Good=3；老版同传 2，保持行为等价）
-                await siyuan.reviewRiffCardByBlockID(blockID, 2);
-                await siyuan.batchSetRiffCardsDueTimeByBlockID([{ id: blockID, due: ts }]);
+                await hardThenDue(blockID, ts);
                 debugLog("rp_card_due", `${blockID} due=${ts}`, "readpoint");
             } catch (e) {
                 console.error("[tomato][rp] addPointCard:", e);
@@ -89,6 +108,29 @@ async function addOriginPointCard(blockID: string, ts: string) {
             }
         })();
     }, 1000);
+}
+
+/** 阅读点卡块的尾链：评一次 Hard，再把到期改到设点时刻（复习卡=「回原文继续读」的锚）。原文块回落路径、挪点复用、
+ *  新建卡块三处共用。ts 是 YYYYMMDDHHmmss 字符串（老接口要的就是它）；新接口的 due 要毫秒，先 ymdHmsToMs 换算。
+ *  新旧两条路在 withV2 两边各走各的：
+ *  · 新路（v2-active，思源 3.9.0 新机制）：先按块查卡号（lastCardOfBlock，取法和老封装 reviewRiffCardByBlockID 一样取最后一张），
+ *    查得到才走 reviewHardThenSetDue——它先把到期改到 1 分钟前再评 Hard：新机制下没到期的卡评分被内核拒（原话
+ *    flashcard is no longer eligible for normal review），卡先在新复习界面评过分再挪点就是这样；查不到卡什么都不做
+ *  · 老路（3.8 及更早）：原来那两步原样包进箭头函数 */
+export async function hardThenDue(blockID: string, ts: string): Promise<void> {
+    await withV2(
+        async () => {
+            const c = await lastCardOfBlock(blockID);
+            if (!c) return;
+            const r = await reviewHardThenSetDue(c.cardID, ymdHmsToMs(ts));
+            if (!r.reviewed) debugLog("rp_card_fail", `${blockID} 评 Hard 被拒：${r.reason ?? ""}`, "readpoint");
+        },
+        async () => {
+            // Rating: 2=Hard（内核 Again=1/Hard=2/Good=3；老版同传 2，保持行为等价）
+            await siyuan.reviewRiffCardByBlockID(blockID, 2);
+            await siyuan.batchSetRiffCardsDueTimeByBlockID([{ id: blockID, due: ts }]);
+        },
+    );
 }
 
 /** 挪点复用（rpinherit 战役 2026-09-09）：活卡块就地把 content 换到新点（origin/ts/excerpt）
@@ -106,6 +148,21 @@ async function reuseRPCard(cardID: string, oldOrigin: string, originID: string, 
         // 改前快照、改后回写+读回验证（挂链同款读回验证制；持续失败返 false 回落全新建卡，
         // 宁弃进度不产僵尸卡）
         const prevDecks = ((await siyuan.getBlockAttrs(cardID))?.["custom-riff-decks"]) ?? "";
+        if (prevDecks) {
+            // 思源 3.9.0 新机制下「块上有 custom-riff-decks」不等于卡还在：新界面里取消制卡、移除卡都不清这个属性（3.8 上撤卡
+            // 内核会清）。新路上多问一次接口，卡不在了就当复用不成、回 false 让调用方回落全新建卡（否则块挪过去了卡没有，
+            // 也不提示、也不补建，对表第 77 行核对员补的）。老路一律算「还在」，行为不变。
+            // 这一步放在改卡块内容之前：内容一改，卡块就指向新点了；等改完才判复用不成、回落全新建卡，清理只按新点找，
+            // 老点后面会留一个内容指向新点的没卡卡块（审读意见）。卡不在就别动卡块
+            const alive = await withV2(
+                async () => !!(await lastCardOfBlock(cardID)),
+                async () => true,
+            );
+            if (!alive) {
+                debugLog("rp_card_fail", `reuse ${cardID} 卡已被移走，回落全新建卡`, "readpoint");
+                return false;
+            }
+        }
         const up = await siyuan.updateBlock(
             cardID, buildRPCardBlockMD(buildRPCardContent({ v: 1, origin: originID, ts, excerpt })), "markdown");
         if (!up) {
@@ -151,8 +208,7 @@ async function reuseRPCard(cardID: string, oldOrigin: string, originID: string, 
         // fire-and-forget——失败只打点，不拖设点主链与锁
         void (async () => {
             try {
-                await siyuan.reviewRiffCardByBlockID(cardID, 2);
-                await siyuan.batchSetRiffCardsDueTimeByBlockID([{ id: cardID, due: ts }]);
+                await hardThenDue(cardID, ts);
                 debugLog("rp_card_due", `${cardID} due=${ts} (reused)`, "readpoint");
             } catch (e) {
                 debugLog("rp_card_fail", `${cardID} ${String(e)}`, "readpoint");
@@ -209,8 +265,7 @@ async function addRPCardPointCard(originID: string, ts: string, reuseCardID = ""
     setTimeout(() => {
         void (async () => {
             try {
-                await siyuan.reviewRiffCardByBlockID(cardID, 2);
-                await siyuan.batchSetRiffCardsDueTimeByBlockID([{ id: cardID, due: ts }]);
+                await hardThenDue(cardID, ts);
                 debugLog("rp_card_due", `${cardID} due=${ts}`, "readpoint");
             } catch (e) {
                 debugLog("rp_card_fail", `${cardID} ${String(e)}`, "readpoint");

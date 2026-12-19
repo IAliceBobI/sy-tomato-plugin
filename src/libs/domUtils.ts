@@ -520,9 +520,14 @@ export function isPopoverUI(protyle: Protyle) {
     return !!e?.closest(".block__popover");
 }
 
+// 复习卡宿主的编辑器：思源 3.8 及更早是卡面根（带 card__block 类）；3.9.0 的新复习界面里，卡面根在 .card__v2-session
+// 下面，卡面里另开的内嵌编辑器在 [data-flashcard-inline-editor] 里，这两个容器不带 card__block，往上看祖先才认得出来
 export function isCardUI(protyle: Protyle) {
     const e = protyle?.protyle?.element as HTMLElement;
-    return e?.classList?.contains("card__block");
+    if (!e) return false;
+    return e.classList?.contains("card__block")
+        || !!e.closest(".card__v2-session")
+        || !!e.closest("[data-flashcard-inline-editor]");
 }
 
 /** 内核反链面板（sy__backlink 三型容器）/对话框（b3-dialog）内的编辑器：不发

@@ -5,7 +5,9 @@
 // 卡面（设计拍板=老版原样）：身份行（阅读点家族 #iconBookmark+相对时间）+ excerpt 设点快照
 // （超长 CSS 折叠可展开）+「回原文继续读」按钮（先关后跳=libs/cardNav，□8 起与 anno-note 共用；
 // 来源行现查=libs/sourceQuery，与 anno-note/anno-chat 复习卡共用）。
+// 思源 3.9.0 的新复习界面不跑官方的自绘块渲染：注册时顺手装卡面通道（libs/cardFaceRender），由它来调同一个 render。
 // riff 3.9.0 v2 重写在途：升 3.9 前重验 addRiffCards/review 挂卡链（memory 预警）。
+import type { EventBus } from "siyuan";
 import { getTomatoPluginInstance } from "./libs/utils";
 import { debugLog } from "./libs/logUtils";
 import { tomatoI18n } from "./tomatoI18n";
@@ -13,10 +15,14 @@ import { RPCARD_BLOCK_TYPE } from "./libs/gconst";
 import { parseRPCardContent, relativeTime } from "./libs/readingPointCore";
 import { cardHostName, goOriginCloseFirst } from "./libs/cardNav";
 import { fillSourceRow } from "./libs/sourceQuery";
+import { installCardFaceRenderer } from "./libs/cardFaceRender";
+import { watchReviewBox } from "./libs/reviewSurface";
 
 /** 最小注册面接口（siyuan 1.2.5 类型声明无 customBlockRenders，结构化窄化避免 as any 满天飞） */
 export interface CustomBlockPlugin {
     customBlockRenders?: Record<string, unknown>;
+    /** 插件的事件总线：卡面通道的订阅挂在它上面，随总线销毁失效 */
+    eventBus: EventBus;
 }
 
 /** 特性检测：3.8.3+ 且渲染器已注册（<3.8.3 设点链回落原文块直入卡，ai-grade 同款模式） */
@@ -36,6 +42,8 @@ export function registerReadingPointCardRender(plugin: CustomBlockPlugin): void 
             renderCard(element, content);
         },
     };
+    // 传整张表：三个渲染器（anno-chat、reading-point、anno-note）谁先注册谁装，同一条总线只装一次，返回值不用接
+    installCardFaceRenderer(plugin.eventBus, plugin.customBlockRenders);
 }
 
 function renderCard(element: HTMLElement, content: string): void {
@@ -94,6 +102,7 @@ function renderCard(element: HTMLElement, content: string): void {
         const open = !body.classList.contains("is-open");
         body.classList.toggle("is-open", open);
         moreLabel.textContent = open ? tomatoI18n.收起 : tomatoI18n.展开全文;
+        if (!open) measure(); // 收起时展开着面已经变宽、摘录放得下了：盒子的高没变、观察器不会报，钮就靠这一下收
     });
     card.append(body, more);
 
@@ -108,8 +117,15 @@ function renderCard(element: HTMLElement, content: string): void {
     card.append(go);
     element.append(card);
 
-    // 折叠溢出检测须在挂载后测（挂载前 scrollHeight 恒 0）
-    requestAnimationFrame(() => {
-        if (body.scrollHeight > body.clientHeight + 4) more.hidden = false;
-    });
+    // 折叠溢出检测须在挂载后测（挂载前 scrollHeight 恒 0）。量法可重入：溢出才出钮、放得下就收
+    const measure = () => {
+        // 展开着不量、不动钮：点「展开全文」本身就把摘录盒撑高，观察器跟着报一次，这时量是「放得下」——照量就把「收起」钮藏了
+        if (body.classList.contains("is-open")) return;
+        more.hidden = !(body.scrollHeight > body.clientHeight + 4);
+    };
+    requestAnimationFrame(measure);
+    // 思源 3.9.0 的新复习面：面是在摘录放得下的宽度画的，之后搬到页签右侧、窗口缩小，摘录被截断，只量这一下钮就不出来
+    // （对表第 46 行）。盒子宽高一变再量；只在新复习面的卡面上盯（watchReviewBox 自己判，普通文档里什么都不做），
+    // 盒子从页面上没了它自己断开
+    watchReviewBox(body, measure);
 }

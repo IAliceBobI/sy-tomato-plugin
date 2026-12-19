@@ -286,6 +286,58 @@ export function presentWireIds(rows: unknown, wireIds: string[]): Set<string> | 
     return out;
 }
 
+/** 问索引的回执短期复用（GitHub #85，2026-12-18：长文档内核只渲染一部分块，页面上找不到的节点每回重画都是候选；
+ *  中文输入法每上屏一个词就重画一回，等于每打一个词都把同一批候选再问一遍索引）。同一篇、同一类标记、候选号
+ *  一模一样的，直接用上回问到的。候选一变——滚到了新加载的块、删了或撤销了一个带标记的词——就是另一组号，
+ *  照常问。只该存问成了的回执：没问成（接口失败、索引在重建）的下一回照旧再问。
+ *  保鲜分两档，为的是不拖慢清理：索引是异步的，刚删掉一个带标记的词要过几秒（实例实测 2.6 秒）才跟得上，这会儿
+ *  问到的「还在」不作数。所以一组候选刚出现时（头一回问起算，不满 stableMs）回执只信 firstTtlMs——过了就重问，
+ *  清理跟上删除的快慢跟原先每回都问差不多；这组候选存在满 stableMs 以后问到的，才放心复用 ttlMs。
+ *  代价只剩一种：候选好久没变、可别处（另一个窗口、同步）刚删了一个候选，发现它没了最多晚一个 ttlMs */
+export class PresenceMemo {
+    /** 每篇一条：上回问的那组候选、这组候选头一回问的时刻（since）、最近一回问的时刻（at）和结果 */
+    private readonly docs = new Map<string, { key: string; since: number; at: number; missing: Set<string> }>();
+
+    /** ttlMs＝放心以后回执保鲜多久；firstTtlMs＝候选刚出现时保鲜多久；stableMs＝候选出现多久算稳；都是毫秒。
+     *  now＝时钟，单测里拨 */
+    constructor(
+        private readonly ttlMs: number,
+        private readonly firstTtlMs: number,
+        private readonly stableMs: number,
+        private readonly now: () => number = Date.now,
+    ) {}
+
+    /** 上回问到的「索引里没有的号」（给的是副本）。没问过、过期了、候选跟上次不一样 → null */
+    get(rootId: string, kind: string, ids: readonly string[]): Set<string> | null {
+        const now = this.now();
+        const hit = this.docs.get(rootId);
+        if (!hit || hit.key !== presenceKey(kind, ids)) return null;
+        const ttl = now - hit.since >= this.stableMs ? this.ttlMs : this.firstTtlMs;
+        if (now - hit.at > ttl) return null;
+        return new Set(hit.missing);
+    }
+
+    put(rootId: string, kind: string, ids: readonly string[], missing: ReadonlySet<string>): void {
+        const now = this.now();
+        const key = presenceKey(kind, ids);
+        // 顺手清掉很久没碰的文档（关掉的文档不会自己来注销）
+        for (const [id, entry] of this.docs) {
+            if (now - entry.at > this.ttlMs * 10) this.docs.delete(id);
+        }
+        // 同一组候选再问：头一回问的时刻不刷新
+        const old = this.docs.get(rootId);
+        this.docs.set(rootId, { key, since: old && old.key === key ? old.since : now, at: now, missing: new Set(missing) });
+    }
+
+    /** 全部忘掉（插件重新加载：上一代的回执不作数） */
+    clear(): void {
+        this.docs.clear();
+    }
+}
+
+/** 一组候选的记号：标记类型＋排过序的号（候选给的次序不算差异） */
+const presenceKey = (kind: string, ids: readonly string[]): string => kind + "\n" + [...ids].sort().join("\n");
+
 /** 第二级——拿文档正文复核（exportMdContent 的 content）：正文里找不到标记 [词](#tomato-mindwire-线号)
  *  的线号才算没了。段落、标题、列表、表格、引用里都是这一种写法。没拿到正文（读失败/空）→ 一个都
  *  不确认没了。按带闭合括号的整段标记找，mw1 的标记不替 mw12 作数 */

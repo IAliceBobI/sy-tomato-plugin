@@ -116,6 +116,17 @@ function captureStyleOverrides(element: HTMLElement): Array<() => void> {
     return restores;
 }
 
+/** 复制成图片时不要卡块的标记（官方金条、角标按它画）。在截图库克隆出来的那份文档里摘，页面上的真块一个字不动：
+ *  真块上的制卡属性一变，优先级按钮条（CardPriorityBox）和编号（RiffNumberBox）的观察器就当它「不是卡了」，当场把按钮条
+ *  摘掉，还原以后再挂回去——每复制一次那个块的按钮条闪一下（升级前的观察器只加不摘，没这个现象）。html2canvas 渲染的是
+ *  克隆出来的那个元素，渲染前先调 onclone(克隆的文档, 克隆的元素)（html2canvas 1.4.1 的 DocumentCloner.toIFrame），
+ *  所以在这里摘跟原来在真块上摘、截完再还原画出来的一样。
+ *  custom-riff-decks 是老的卡包属性；data-flashcard-source 是思源 3.9.0 给卡块多写的页面标记，3.8 及更早的块上没有 */
+function stripCardMarksOnClone(_doc: Document, clone: HTMLElement): void {
+    clone.removeAttribute(CUSTOM_RIFF_DECKS);
+    clone.removeAttribute("data-flashcard-source");
+}
+
 class ImgBox {
     private plugin: BaseTomatoPlugin;
 
@@ -174,17 +185,15 @@ class ImgBox {
                 || !!element.querySelector("img, video, audio, iframe, embed, object");
             if (!txt && !hasVisual) continue;
 
-            const custom_riff_decks = element.getAttribute(CUSTOM_RIFF_DECKS)
-            if (custom_riff_decks) element.removeAttribute(CUSTOM_RIFF_DECKS)
             const restores = captureStyleOverrides(element);
             try {
-                canvases.push(await html2canvas(element));
+                // 卡块的标记在截图库克隆出来的那份里摘（见 stripCardMarksOnClone），真块上的不动
+                canvases.push(await html2canvas(element, { onclone: stripCardMarksOnClone }));
             } catch (e) {
                 // 单块截图失败跳过，不拖垮整批（全败走下方空结果提示）
                 debugLog("capture_fail", `html2canvas: ${e}`, "copyimg")
             } finally {
                 restores.forEach(restore => restore());
-                if (custom_riff_decks) element.setAttribute(CUSTOM_RIFF_DECKS, custom_riff_decks)
                 // style 写空值会残留空 style 属性（DOM 噪音+块 diff），清干净
                 if (!element.style.cssText) element.removeAttribute("style")
             }

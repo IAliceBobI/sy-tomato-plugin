@@ -39,7 +39,7 @@ import IndexConf from "./IndexConf.svelte";
 import { preselectSettingsDomain } from "./libs/settingsDomain";
 import { destroyPanelTip } from "./libs/panelTip";
 import { DestroyManager } from "./libs/destroyer";
-import { loadCss } from "./cssStyle";
+import { loadCss, uninstallOcclusionPeek } from "./cssStyle";
 import { tomatoClock } from "./TomatoClock";
 import { toolbarBox } from "./ToolbarBox";
 import { cardBox, CardBox用选中的行创建超级块超级块制卡取消制卡 } from "./CardBox";
@@ -1024,6 +1024,7 @@ export default class ThePlugin extends BaseTomatoPlugin {
 
     onunload() {
         uninstallReadonlyHotkeyBridge(this); // readonlyfix □8：兜底桥拆卸（首行——纯拆卸零依赖，后面步骤抛错不致泄漏监听器）
+        uninstallOcclusionPeek();            // 收尾轮：停用番茄不整页刷新时，新复习界面上挖空偷看的三个监听不能再留着（cssStyle.ts；同样纯拆卸零依赖）
         debugLog("onload-chain", "onunload 开始（拆链）");
         events.clearDebounce();
         // fballfeedback □4b：悬浮球域收场——此前 onunload 摘了 20 个域唯独漏了球域，

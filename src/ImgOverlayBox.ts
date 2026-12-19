@@ -13,9 +13,39 @@ import { newID } from "stonev5-utils";
 import { mount, unmount } from "svelte";
 import { DestroyManager } from "./libs/destroyer";
 import { OverlayData, parseOverlay, serializeOverlay } from "./libs/imgOverlayData";
+import { peekFlashMode } from "./libs/flashMode";
+import { listReviewSurfaces, onReviewSurfaceChange, onReviewSurfaceDomChange, type ReviewSurface } from "./libs/reviewSurface";
 
 /** 内置卡包（□1 实证 kernel getAllDueFlashcards 显式跳过非内置包——官方复习入口只吐内置包，自建包不进复习） */
 const RIFF_DECK_BUILTIN = "20230218211946-2kw8jgx";
+
+/** 对一段页面范围里带 custom-attr-pic-overlay 的块各画一遍遮挡层。编辑器里的块和新复习面（思源 3.9.0 的卡面）共用 */
+export function paintOverlaysIn(scope: ParentNode | null | undefined): void {
+    if (!scope) return;
+    const elements = scope.querySelectorAll(`[${ATTR_PIC_OVERLAY}]`) ?? [];
+    for (const element of elements) {
+        const img = element.querySelector("img");
+        if (!img) continue;
+        // 读时统一升级 v3（v1/v2 自动转换；v2 垂直用自然高近似）
+        const nat = img.naturalWidth > 0 ? { w: img.naturalWidth, h: img.naturalHeight } : undefined;
+        const raw = element.getAttribute(ATTR_PIC_OVERLAY);
+        showOverlayStyle(raw, parseOverlay(raw, nat), img);
+    }
+}
+
+/** 新复习面变了（换卡、翻面、面露出来）：给变了的、露着的面里的图卡画遮挡层（决策表 51 行）。没了的面（gone）跳过。
+ *  面藏着的不画，等它露出来会再来一次「面变了」。只读 DOM、不发请求 */
+export function paintReviewOverlays(changed: ReviewSurface[]): void {
+    for (const surface of changed ?? []) {
+        if (!surface || surface.gone || !surface.visible) continue;
+        try {
+            paintOverlaysIn(surface.session);
+        } catch (error) {
+            // 这个回调是从事件总线上来的：一个面里画不出来，不能连累后面的面
+            debugLog("imgOverlay", "给复习面画遮挡层出错: " + error);
+        }
+    }
+}
 
 class ImgOverlayBox {
     private plugin: BaseTomatoPlugin;
@@ -29,11 +59,13 @@ class ImgOverlayBox {
                 icon: "iconEyeoff",
                 click: () => { this.overlayEditor(detail.element, detail.protyle); }
             });
+            // 「加入闪卡」让位给思源自带的图片遮挡（设计 01 第 7 节，决策表 31 行）：思源 3.9.0 新机制（v2-active）下不显示。
+            // 菜单回调是同步的，判别只能用同步的 peekFlashMode()；没探出来的那几种值（null、占位值）都不是 v2-active，照旧挂
             addIfVisible(detail.menu, "m.imgOverlay.deck", {
                 label: tomatoI18n.加入闪卡,
                 icon: "iconRiffCard",
                 click: () => { this.toggleFlashcard(getID(detail.element)); }
-            });
+            }, peekFlashMode() !== "v2-active");
         });
         events.addListener("ImgOverlayBox", (eventType: string, detail: any) => {
             if (eventType == EventType.loaded_protyle_static
@@ -41,17 +73,22 @@ class ImgOverlayBox {
                 || eventType == EventType.switch_protyle
                 || eventType == EventType.click_editorcontent
             ) {
-                const elements = detail?.protyle?.element?.querySelectorAll(`[${ATTR_PIC_OVERLAY}]`) ?? [];
-                for (const element of elements) {
-                    const img = element.querySelector("img");
-                    if (!img) continue;
-                    // 读时统一升级 v3（v1/v2 自动转换；v2 垂直用自然高近似）
-                    const nat = img.naturalWidth > 0 ? { w: img.naturalWidth, h: img.naturalHeight } : undefined;
-                    const raw = element.getAttribute(ATTR_PIC_OVERLAY);
-                    showOverlayStyle(raw, parseOverlay(raw, nat), img);
-                }
+                paintOverlaysIn(detail?.protyle?.element);
             }
         });
+        // 思源 3.9.0 的新复习界面（卡面根 .card__v2-session）里图卡也要有遮挡层（决策表 51 行）：卡面是内核另外渲染的一份，
+        // 上面的编辑器事件管不到它，面一变（换卡、翻面、面露出来）就给这个面画一遍。订阅挂在插件自己的事件总线上，卸载、
+        // 重载时总线一销毁回调自动失效。装的时候页面上已经开着的复习面扫一遍（插件重载、不整页刷新时卡面早就在了）。
+        // 3.8 及更早没有这种面，新订阅永远不触发，上面四个编辑器事件照旧
+        onReviewSurfaceChange(this.plugin.eventBus, paintReviewOverlays);
+        // 「面里的内容动了、面没变」也订上（兜底）：读源码，内核换卡是把卡面整个重建（flashcardV2Session.ts:1169、:1178 写
+        // front 和 answer 的 innerHTML）、翻面主要是改 class（:2217-2218）；模块 4 判「面变了」的签名里有「定位属性」和「评分
+        // 按钮露没露」两项（reviewSurface.ts 的 signatureOf），换卡改前一项、翻面改后一项，所以这两样都会来「面变了」。但真
+        // 复习面上没量过每一种情形（比如只在翻面以后才出现在 DOM 里的图块）。遮挡层和卡面自绘块（cardFaceRender）同是
+        // 「画进卡面、不持久」的东西，那边四路信号都订。这个回调幂等（层在就只补缺、不重建）、只读 DOM、不发请求；它自己
+        // 画的层会再引来一路「内容动了」，第二回什么都不改就停了
+        onReviewSurfaceDomChange(this.plugin.eventBus, paintReviewOverlays);
+        paintReviewOverlays(listReviewSurfaces());
     }
 
     blockIconEvent(detail: any) {
@@ -110,7 +147,12 @@ class ImgOverlayBox {
         const nat = { w: img.naturalWidth || 1, h: img.naturalHeight || 1 };
         const attr = await siyuan.getBlockAttrs(imgID);
         const data: OverlayData = parseOverlay(attr[ATTR_PIC_OVERLAY], nat);
-        const deckOn = (attr[CUSTOM_RIFF_DECKS] || "").split(",").filter(Boolean).includes(RIFF_DECK_BUILTIN);
+        // 编辑器里的闪卡开关让位（设计 01 第 7 节，决策表 32 行）：思源 3.9.0 新机制（v2-active）下工具条上不出这个钮（见
+        // ImgOverlayBox.svelte），这里也就不去读 custom-riff-decks——新机制下「是不是卡」看的是块上的 data-flashcard-source，
+        // 读旧属性读不准（对表第 32 行：已是卡的图也先显示「加入闪卡」）。其余照旧读
+        const deckOn = peekFlashMode() === "v2-active"
+            ? false
+            : (attr[CUSTOM_RIFF_DECKS] || "").split(",").filter(Boolean).includes(RIFF_DECK_BUILTIN);
 
         const dm = new DestroyManager();
         const dialog = new Dialog({
@@ -165,7 +207,8 @@ function showOverlayStyle(raw: string, data: OverlayData, img: HTMLImageElement)
         host.querySelectorAll(`[${OVERLAY_DIV}="1"]`).forEach(e => e.remove());
         host.setAttribute(IOV_SIG, raw);
     }
-    const inReview = !!img.closest(".card__main");
+    // 复习容器里两种都算：老界面 .card__main，思源 3.9.0 新界面 .card__v2-session（卡面根）
+    const inReview = !!img.closest(".card__main, .card__v2-session");
     data.shapes.forEach((o, i) => {
         if (host.querySelector(`[${OVERLAY_DIV}="1"][data-iov-i="${i}"]`)) return;
         const div = document.createElement("div");

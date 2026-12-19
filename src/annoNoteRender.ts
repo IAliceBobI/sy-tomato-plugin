@@ -6,6 +6,8 @@
 // →「回原文」钮（先关后跳=libs/cardNav）。
 // 刷新语义：先画建卡快照（同步、孤儿安全）→ 异步现查宿主块属性回填正文/replies（编辑被删/
 // 宿主被删=孤儿保快照）；anchor 摘录恒快照（rp 同构拍板）。
+// 思源 3.9.0 的新复习界面不跑官方的自绘块渲染：注册时顺手装卡面通道（libs/cardFaceRender），由它来调同一个 render。
+import type { EventBus } from "siyuan";
 import { getTomatoPluginInstance, siyuan } from "./libs/utils";
 import { debugLog } from "./libs/logUtils";
 import { tomatoI18n } from "./tomatoI18n";
@@ -15,10 +17,14 @@ import { annoTextToHtml } from "./libs/annoKramdown";
 import { fmtAnnoTime } from "./libs/annoPanelList";
 import { cardHostName, goOriginCloseFirst } from "./libs/cardNav";
 import { fillSourceRow } from "./libs/sourceQuery";
+import { installCardFaceRenderer } from "./libs/cardFaceRender";
+import { watchReviewBox } from "./libs/reviewSurface";
 
 /** 最小注册面接口（siyuan 1.2.5 类型声明无 customBlockRenders，结构化窄化避免 as any 满天飞） */
 export interface CustomBlockPlugin {
     customBlockRenders?: Record<string, unknown>;
+    /** 插件的事件总线：卡面通道的订阅挂在它上面，随总线销毁失效 */
+    eventBus: EventBus;
 }
 
 /** 特性检测：3.8.3+ 且渲染器已注册（挂卡链 doSave 判据——旧内核回落直挂原文块旧行为） */
@@ -38,6 +44,8 @@ export function registerAnnoNoteRender(plugin: CustomBlockPlugin): void {
             renderCard(element, content);
         },
     };
+    // 传整张表：三个渲染器（anno-chat、reading-point、anno-note）谁先注册谁装，同一条总线只装一次，返回值不用接
+    installCardFaceRenderer(plugin.eventBus, plugin.customBlockRenders);
 }
 
 /** 快照正文+时间线装配（首画与现查回填共用；回填换 innerHTML/重建即刷新） */
@@ -72,6 +80,9 @@ function renderCard(element: HTMLElement, content: string): void {
     }
     const card = document.createElement("div");
     card.className = "tomato-annonote-card";
+    // 摘录盒和它的量法：复习宿主、有摘录快照才有；卡面挂到页面上以后拿它们去盯盒子大小（见函数末尾）
+    let excerptBox: HTMLElement | null = null;
+    let remeasure: (() => void) | null = null;
     // 现查刷新寻址标（vision P1：追加/编辑后 Annotations 侧 refreshAnnoNoteCards 按 annoID
     // 就地更新已渲染卡面，免整页 reload 才同步）
     card.dataset.annoId = data.annoID;
@@ -115,11 +126,18 @@ function renderCard(element: HTMLElement, content: string): void {
                 const open = !body.classList.contains("is-open");
                 body.classList.toggle("is-open", open);
                 moreLabel.textContent = open ? tomatoI18n.收起 : tomatoI18n.展开全文;
+                if (!open) measure(); // 收起时展开着面已经变宽、摘录放得下了：盒子的高没变、观察器不会报，钮就靠这一下收
             });
             card.append(body, more);
-            requestAnimationFrame(() => {
-                if (body.scrollHeight > body.clientHeight + 4) more.hidden = false;
-            });
+            // 量法可重入：溢出才出钮、放得下就收。折叠溢出检测须在挂载后测（挂载前 scrollHeight 恒 0）
+            const measure = () => {
+                // 展开着不量、不动钮：点「展开全文」本身就把摘录盒撑高，观察器跟着报一次，这时量是「放得下」——照量就把「收起」钮藏了
+                if (body.classList.contains("is-open")) return;
+                more.hidden = !(body.scrollHeight > body.clientHeight + 4);
+            };
+            requestAnimationFrame(measure);
+            excerptBox = body;
+            remeasure = measure;
         }
     }
 
@@ -141,6 +159,11 @@ function renderCard(element: HTMLElement, content: string): void {
     go.addEventListener("click", () => void goOriginCloseFirst(go, data.hostID));
     card.append(go);
     element.append(card);
+
+    // 思源 3.9.0 的新复习面：面是在摘录放得下的宽度画的，之后搬到页签右侧、窗口缩小，摘录被截断，只量画的那一下「展开全文」
+    // 钮就不出来（对表第 47 行）。摘录盒宽高一变再量；只在新复习面的卡面上盯（watchReviewBox 自己判：卡面挂到页面上以后
+    // 才认得出它在不在面里，所以放在 append 之后；普通文档里什么都不做），盒子从页面上没了它自己断开
+    if (excerptBox && remeasure) watchReviewBox(excerptBox, remeasure);
 
     // ---- 异步现查回填：批注后来被编辑/追加了，卡面正文与时间线跟最新（两宿主都做；
     //  宿主块或条目已删=孤儿，静默保快照）----

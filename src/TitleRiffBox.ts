@@ -21,6 +21,7 @@ import { tomatoI18n } from "./tomatoI18n";
 import { BaseTomatoPlugin } from "./libs/BaseTomatoPlugin";
 import { debugLog } from "./libs/logUtils";
 import { TOMATO_BK_IGNORE } from "./libs/gconst";
+import { onFlashModeChanged, peekFlashMode } from "./libs/flashMode";
 
 // 代际标记（BackLinkBottomBox.ts:24-29 □10 评审 P2① 同款配方）：插件 reload 整轮重跑
 // 模块顶层（前端 loader window.eval 无模块缓存），旧实例 in-flight（四高频 protyle 事件
@@ -31,6 +32,21 @@ const TITLE_RIFF_GEN = String((gGen.__tomato_zZmqus5PtYRi_titleRiffGen = (gGen._
 
 // 按钮 DOM 标记属性（幂等判定/全量清场用；单模块消费，不进 gconst 公共清单）
 const TITLE_RIFF_ADD = "data-tomato-title-riff";
+
+/** 标题栏钮的提示（设计 01 第 7 节，决策表让位的 19 行）：思源 3.9.0 新机制（v2-active）下这个钮开出来的只是本篇的卡
+ *  （model.data 是 cardType:"doc" 加「rootID 等于本篇」的查询式），提示改成「复习此文档」；3.8 及更早、3.9.0 停在 Legacy
+ *  状态时开出来的还是按文档子树复习的老界面，照旧「复习此文档及子文档」。判别用同步的 peekFlashMode()：建钮是同步的，
+ *  没探出来的那几种值（null、占位值）都不是 v2-active，照旧。 */
+export function titleRiffLabel(): string {
+    return peekFlashMode() === "v2-active" ? tomatoI18n.复习此文档 : tomatoI18n.复习此文档及子文档;
+}
+
+/** 把页面上已有的标题栏钮的提示按现在的模式重设一遍。模式一变就叫（头一次从没探到探到也算）：建钮那会儿模式还没结论
+ *  的话，钮上的提示是照旧写的，结论落定要有人改过来 */
+export function relabelTitleRiffBtns(): void {
+    const label = titleRiffLabel();
+    document.querySelectorAll(`[${TITLE_RIFF_ADD}]`).forEach(e => e.setAttribute("aria-label", label));
+}
 
 /** 全量摘除本插件注入的标题栏复习钮（任意代际）。onload 先清上一代残留、onunload 收尾用 */
 function removeAllTitleRiffBtns() {
@@ -88,6 +104,9 @@ class TitleRiffBox {
             }
         });
         debugLog("titleriff.onload", `gen=${TITLE_RIFF_GEN}`, "titleriff");
+        // 模式一变就把页面上已有的钮的提示重设一遍（19 行让位）。回调挂在插件自己的事件总线上，卸载、重载时总线一销毁
+        // 回调自动失效，不用记退订函数；订阅是同步的，不影响上面的事件登记顺序
+        onFlashModeChanged(plugin.eventBus, relabelTitleRiffBtns);
     }
 
     onunload() {
@@ -152,7 +171,12 @@ class TitleRiffBox {
         btn.className = "tomato-title-riff ariaLabel";
         btn.setAttribute(TITLE_RIFF_ADD, TITLE_RIFF_GEN);
         btn.setAttribute("role", "button");
-        btn.setAttribute("aria-label", tomatoI18n.复习此文档及子文档);
+        btn.setAttribute("aria-label", titleRiffLabel());
+        // 钮的高度写死成 16px（= 内核这一行的行高，3.8.12 和 3.9.0 的 protyle/_attr.scss 一字不差）。这一行只放着一个
+        // 左浮动的 12px 图标，老浏览器里靠浮动把钮撑到 12+2+2=16；Chrome 159 里浮动撑不开这种旧式盒子的容器了，钮高成 0，
+        // 而内核给这一行的是 overflow:hidden——图标整个被裁掉（12-14 在 fc390 实例页面上量的：钮高 0、图标底超出钮底 14px；
+        // 写死 16px 以后图标上下各留 2px、行高和标题区高度都不变；写 20px 或取消浮动会把这一行撑到 20px，不用）
+        btn.style.height = "16px";
         btn.setAttribute("data-position", "north");
         btn.innerHTML = icon("iconRiffCard", 12);
         btn.onclick = (ev: MouseEvent) => {

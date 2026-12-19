@@ -10,11 +10,31 @@ import { BaseTomatoPlugin } from "./libs/BaseTomatoPlugin";
 import { winHotkey } from "./libs/winHotkey";
 import { gatedAddCommand } from "./libs/cmdGate";
 import { setGlobal } from "stonev5-utils";
+import { isV2Active, withV2 } from "./libs/flashMode";
+import { countDueCards } from "./libs/flashApi";
+import { openReviewByPriority } from "./CardBox";
+import { debugLog } from "./libs/logUtils";
 
 export const ToolBarBox间隔重复 = winHotkey("alt+backspace", "间隔重复", "iconRiffCard", () => tomatoI18n.复习闪卡)
 export const ToolBarBox刷新虚拟引用 = winHotkey("alt+delete", "刷新虚拟引用", "iconRef", () => tomatoI18n.刷新虚拟引用)
 export const ToolBarBox突出定位文档 = winHotkey("alt+enter", "突出定位文档", "iconFocus", () => tomatoI18n.突出定位文档)
 export const ToolBarBox整理assets下的图片视频音频 = winHotkey("ctrl+alt+shift+F9", "整理assets下的图片视频音频", "iconMove", () => tomatoI18n.整理assets下的图片视频音频)
+
+/** 开复习：顶栏「间隔重复」钮和 ⌥⌫ 命令都走这里。思源 3.9.0 新机制（v2-active）下带卡号清单开，清单按番茄的优先级排好队
+ *  （新复习界面不再调 updateCards，02 的 6、7 行）；排队那一步出错提示一句，不退回不带清单的开法。
+ *  3.8 及更早、停在 Legacy 的照原来的调用原样开（开在前台，其余参数都不带） */
+async function openReview(plugin: BaseTomatoPlugin) {
+    if (await isV2Active()) {
+        try {
+            await openReviewByPriority(plugin.app, (options) => openTab(options));
+        } catch (err) {
+            debugLog("ToolbarBox", `按优先级排队开复习出错: ${err}`, "cardbox");
+            await siyuan.pushMsg(tomatoI18n.请求失败);
+        }
+        return;
+    }
+    openTab({ app: plugin.app, card: { type: "all" } });
+}
 
 class ToolbarBox {
     public plugin: BaseTomatoPlugin;
@@ -42,7 +62,7 @@ class ToolbarBox {
                     title: ToolBarBox间隔重复.langText() + ToolBarBox间隔重复.w(),
                     position: "left",
                     callback: () => {
-                        openTab({ app: plugin.app, card: { type: "all" } });
+                        void openReview(plugin);
                     }
                 })
             }
@@ -138,7 +158,7 @@ class ToolbarBox {
         gatedAddCommand(plugin, ToolBarBox间隔重复.langKey, {
             langText: ToolBarBox间隔重复.langText(),
             hotkey: ToolBarBox间隔重复.m,
-            callback: () => openTab({ app: plugin.app, card: { type: "all" } })
+            callback: () => openReview(plugin)
         });
         gatedAddCommand(plugin, ToolBarBox刷新虚拟引用.langKey, {
             langText: ToolBarBox刷新虚拟引用.langText(),
@@ -200,8 +220,15 @@ class ToolbarBox {
 
 async function _showCardNumber(e: HTMLElement) {
     if (!e) return;
-    const cards = await siyuan.getRiffDueCards()
-    const num = cards?.unreviewedCount || 0;
+    // 待复习角标的数：思源 3.9.0 新机制（v2-active）下老接口数不全（原生卡数不到、又被每日额度滤过），改问新接口的到期总数；
+    // 取不到按 0 处理、记一条日志（老路出错也是归零：番茄的封装把内核错误吞成空）。3.8 及更早、停在 Legacy 的照原来那一句原样
+    const num = await withV2(
+        () => countDueCards().catch(err => {
+            debugLog("ToolbarBox", `角标的待复习数没取到: ${err}`, "cardbox");
+            return 0;
+        }),
+        () => siyuan.getRiffDueCards().then(cards => cards?.unreviewedCount || 0),
+    );
     if (num === 0) {
         e.firstElementChild.outerHTML = `<svg><use xlink:href="#iconRiffCard"></use></svg>`
     } else {

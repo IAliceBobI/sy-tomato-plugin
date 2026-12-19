@@ -2230,11 +2230,47 @@ html[data-theme-mode="dark"] .tomato-annochat-card__m--user {
 /* 复习宿主内容区按视口比例分配（实测 ~35vh），富卡（来源+摘录+正文+replies）在矮视口溢出
  * 被裁、尾钮（回原文/展开讨论）落进官方评级条底下不可点——内核对 custom 块先例=pre 内滚
  * （overflow:auto），卡面同款：30vh 上限内滚，大屏卡矮于上限零感知 */
+/* 思源 3.9.0 新机制的复习面（.card__v2-session）同样的事再犯一遍：它的内容区更矮（浮窗里 237px），
+ * 并列写上。3.8 及更早的内核没有这个类，后两个选择器选不到，等于不存在 */
 .card__main .tomato-annonote-card,
-.card__main .tomato-annochat-card {
+.card__main .tomato-annochat-card,
+.card__v2-session .tomato-annonote-card,
+.card__v2-session .tomato-annochat-card {
     max-height: 30vh;
     overflow-y: auto;
     overscroll-behavior: contain;
+}
+
+/* 思源 3.9.0 新机制的复习面：阅读点卡的两个底钮（展开全文、回原文继续读）粘在卡面内容区底边。
+ * 阅读点卡从来不在上面那条 30vh 内滚里（它靠摘录折叠控制高度，升级前的复习面里放得下）；新复习面的内容区
+ * 矮（浮窗里 237px，评分条固定占 122px），长摘录的阅读点卡有 243px，底钮落到评分条底下，要滚动才点得到。
+ * 做法：内容区自己滚（.card__v2-session-content 带 overflow:auto），两个钮 position:sticky 钉在它的底边，
+ * 卡放得下的时候不产生任何偏移；放不下的时候钮留在底边，不滚动也看得到点得到。
+ * 钮底下垫一层卡底色的遮罩（挂在「回原文」钮的 ::before 上，左右铺出去、被卡的 overflow:clip 裁回卡内），
+ * 不然钮是透明底，从它后面滚过去的字会透上来。「展开全文」钮压在遮罩上面（层级高一级）。
+ * overflow:clip 只裁不滚，不会把卡变成滚动容器，sticky 参照的还是卡面内容区。
+ * 3.8 及更早的内核没有 .card__v2-session，这一段等于不存在。升级前的实际样子没量到（3.8.12 的实例上
+ * 没有阅读点卡可看），这是照「钮不滚动也点得到」做的 */
+.card__v2-session .tomato-rp-card { overflow: clip; }
+.card__v2-session .tomato-rp-card__more {
+    position: sticky;
+    bottom: 8px;
+    z-index: 1;
+}
+.card__v2-session .tomato-rp-card__go {
+    position: sticky;
+    bottom: 8px;
+    z-index: 0;
+}
+.card__v2-session .tomato-rp-card__go::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    left: -100vw;
+    right: -100vw;
+    top: -4px;
+    bottom: -32px;
+    background: var(--b3-theme-surface);
 }
 
 /* ---- □8 沉淀卡（anno-chat）复习宿主来源行+原文摘录（rp/__annonote 同款语汇） ---- */

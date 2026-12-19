@@ -16,6 +16,7 @@ import { gatedAddCommand } from "./libs/cmdGate";
 import { addIfVisible } from "./libs/menuManager";
 import { verifyKeyTomato } from "./libs/user";
 import { debugLog } from "./libs/logUtils";
+import { isV2Active } from "./libs/flashMode";
 
 type TomatoMenu = IEventBusMap["click-blockicon"] & IEventBusMap["open-menu-content"];
 
@@ -48,8 +49,22 @@ class MixBox {
             hotkey: MixBox删除块以及闪卡.m,
             editorCallback: (protyle: IProtyle) => {
                 confirm(tomatoI18n.删除块以及闪卡, "⚠️", async () => {
+                    // 让位（设计 01 第 7 节，决策表 43 行）：思源 3.9.0 新机制（v2-active）下只删块、不清卡——新机制下卡认的是
+                    // 块上的 data-flashcard-source，下面按 custom-riff-decks 找卡块找不全，卡源失效的卡由思源自带的
+                    // 「闪卡 → 管理闪卡 → 无效」收。这里是 confirm 之后的异步函数，await 判模式得。
+                    // 3.8 及更早、3.9.0 停在 Legacy 状态照旧：先清卡再删块（下面原代码原样）
+                    const v2 = await isV2Active();
                     const { ids, selected } = await events.selectedDivs(protyle);
                     const docID = protyle?.block?.rootID;
+                    if (v2) {
+                        if (ids.includes(docID)) {
+                            await siyuan.removeDocByID(docID)
+                        } else {
+                            await siyuan.deleteBlocks(ids)
+                        }
+                        await siyuan.pushMsg("deleted!")
+                        return
+                    }
                     if (ids.includes(docID)) {
                         await siyuan.getTreeRiffCardsAll(docID)
                             .then(all => siyuan.removeRiffCards(all.map(i => i.id)))

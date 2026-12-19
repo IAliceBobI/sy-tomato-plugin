@@ -5,6 +5,11 @@ import { getAttribute, Siyuan } from "./libs/utils";
 import { BLOCK_MARK_ATTR } from "./libs/graphMarks";
 // need-0926-10：纯文本类型排除规则的属性值单一事实源（与落块侧同源防漂移）
 import { PLAIN_KIND } from "./libs/quicknoteCore";
+import type { EventBus } from "siyuan";
+// 新式挖空的悬浮监听只在 3.9.0 新机制（v2-active）下装，判模式、订模式变化用适配层的这两个函数。
+// 这里可以静态引：flashMode.ts 顶层只有常量和函数定义、不碰 siyuanApi 的导出（不会把谁排到 siyuanApi 前头求值），
+// 本文件也不在 siyuanApi.ts 的依赖闭包里（只有 index.ts 引它）
+import { onFlashModeChanged, peekFlashMode } from "./libs/flashMode";
 
 let observer: MutationObserver;
 let _loaded = false;
@@ -123,9 +128,13 @@ async function load_cardPriorityBoxCheckbox() {
     if (!await verifyKeyTomato()) return;
     // !important 必带：按钮条组件 scoped 样式 .container>div{display:inline-flex}（cardrenew
     // □3 引入，约 0,2,2）压过这里的 display:none（0,1,1）——曾致 autoHide 静默失效（1548 □2
-    // 实测：鼠标移出块条不隐藏）。两条同 important 时 hover 规则特异性更高，悬停显示仍赢
+    // 实测：鼠标移出块条不隐藏）。两条同 important 时 hover 规则特异性更高，悬停显示仍赢。
+    // 悬停那半条「老选择器留着、并列加一份 div[data-flashcard-source="true"]」（RiffNumberBox 的编号徽标规则同款）：思源 3.9.0 新机制下
+    // 新做的卡块上只有这个卡源标记、没有 custom-riff-decks，只写老选择器的话新卡的条被下面那半条藏起来以后悬停也出不来。
+    // 3.8 及更早的页面上没有这个属性，并列的那份不命中。并列前后特异性一样（都是 0,3,1），照旧压过藏条那半条
     appendTomatoStyle(`
-        div[custom-riff-decks]:hover {
+        div[custom-riff-decks]:hover,
+        div[data-flashcard-source="true"]:hover {
             div[cardPriBar] {
                 display: inherit !important;
             }
@@ -142,11 +151,19 @@ async function load_cardPriorityBoxCheckbox() {
 // .protyle-attr（官方 id/memo/refcount 元素共用此类，用户开「显示块属性」时跟条同
 // 属性行一起挪位，语义一致可接受）。opacity:1 因内核属性行默认 opacity:0，重定位后
 // 不再依赖 --attr 内核修饰类恒常显；hover 显隐由 autoHide 的 display 规则正交控制
+// 选择器也是「老选择器留着、后面并列加一份 div[data-flashcard-source="true"]」（悬停那半条同款；官方样式
+// app/src/assets/scss/protyle/_attr.scss 就是 [data-flashcard-source="true"] > .protyle-attr）：思源 3.9.0 新机制下
+// 新做的卡块上只有这个卡源标记、没有 custom-riff-decks，只写老选择器的话新卡的条选了档位不生效、留在内核默认的右上
+// （换人审 major）。老卡块在 3.9 上两个属性都有、同时匹配两行，同一条规则只应用一次，显示不变；3.8 及更早的页面上
+// 没有这个属性，并列的那行不命中
 function load_cardPriBarPos() {
     const pos = cardPriBarPos.get();
     // 白名单外（默认 right 与手改 json 的野值）=内核原生块右上，零注入
     if (pos !== "left-top" && pos !== "block-tail" && pos !== "block-head") return;
-    const attr = `div[custom-riff-decks] > .protyle-attr:has(div[cardPriBar])`;
+    const attr = [
+        `div[custom-riff-decks] > .protyle-attr:has(div[cardPriBar])`,
+        `div[data-flashcard-source="true"] > .protyle-attr:has(div[cardPriBar])`,
+    ].join(",\n");
     let css = "";
     if (pos === "left-top") {
         css = `${attr} { left: 0 !important; right: auto !important; }`;
@@ -156,8 +173,12 @@ function load_cardPriBarPos() {
     } else {
         // block-head：条仍 absolute 贴块容器 padding box 左上（top:0），块容器 padding-top
         // 腾出 24px 条高专属空间=左上的零遮挡版（悬空压字风险版见 left-top）
+        const block = [
+            `div[custom-riff-decks]:has(> .protyle-attr div[cardPriBar])`,
+            `div[data-flashcard-source="true"]:has(> .protyle-attr div[cardPriBar])`,
+        ].join(",\n");
         css = `${attr} { left: 0 !important; right: auto !important; top: 0 !important; opacity: 1 !important; }`
-            + `div[custom-riff-decks]:has(> .protyle-attr div[cardPriBar]) { padding-top: 24px; }`;
+            + `${block} { padding-top: 24px; }`;
     }
     appendTomatoStyle(css)
 }
@@ -291,7 +312,127 @@ function load_cssShowHomeEndIcon() {
     `)
 }
 
+/** 「挖空显示」开关开着时装上（思源 3.9.0 新机制的新式挖空用）。
+ *  挂在 globalThis 上：插件停用再启用、重载都是模块重新执行，模块级变量留不下来，可 document 上的监听还留着。
+ *  下一轮装之前先把它叫一遍，旧的监听就卸掉了（RiffNumberBox 的代际键同款，盐前缀防跟别的插件撞名） */
+const gOcclPeek = globalThis as { __tomato_zZmqus5PtYRi_occlPeek?: (() => void) | undefined };
+
+/** 新式挖空的悬浮偷看（02 的 52 行；只在 v2-active 下装，见 syncOcclusionPeek）。思源 3.9.0 新机制下用内核接口「创建分组挖空」做的卡，卡面上的挖空是
+ *  span.card__v2-occlusion：靠 color / -webkit-text-fill-color 透明藏字，还带着 inert（flashcardV2Render.ts 的
+ *  hideTextOcclusion）。老式挖空那条规则靠 :hover 揭开，这里 :hover 压根不触发（inert 的元素不响应鼠标），
+ *  纯 CSS 也没法知道鼠标压在哪一个挖空的矩形上。所以换成按鼠标位置加类：
+ *  · document 上挂一个捕获阶段的 pointermove。不在新复习面（.card__v2-session）里的移动当场返回（一次 closest），
+ *    开关默认是关的，关着时一个监听都没有；开着也只在 v2-active 下装，3.8 及更早、Legacy、Preparing 这些模式下没有新复习面，一个监听都不挂；
+ *  · 在复习面里的，用坐标对面上每个挖空的矩形判一下（一帧最多判一次），压上的加 tomato-occl-peek，挪开摘掉；
+ *    只揭鼠标压着的这一个，和老式挖空「逐个悬浮逐个揭」一样；
+ *  · 鼠标离开文档、窗口失焦时全摘。翻卡以后旧卡面的元素没了，带着类也无妨。
+ *  显示答案不用管：内核自己会揭开（revealTextOcclusion = 去掉 card__v2-occlusion 类和 inert），规则只认还带着
+ *  card__v2-occlusion 的元素。事件落到 document 上这一步靠的是 inert 元素在命中测试里被跳过、事件派发给它后面的
+ *  祖先（读规范和源码得出的，真页面上压过：见 build/实现/M9-说明.md）。 */
+function installOcclusionPeek() {
+    gOcclPeek.__tomato_zZmqus5PtYRi_occlPeek?.(); // 先卸上一轮留下的
+    const PEEK = "tomato-occl-peek";
+    const peered = new Set<HTMLElement>();
+    let frame = 0;
+    let pt: { x: number; y: number } | null = null;
+
+    const update = () => {
+        frame = 0;
+        const hit = new Set<HTMLElement>();
+        if (pt) {
+            for (const face of document.querySelectorAll(".card__v2-session")) {
+                // 藏着的面（后台页签、嵌入形态下被藏的原会面）里鼠标压不到
+                if (face.getBoundingClientRect().width === 0) continue;
+                for (const el of face.querySelectorAll(".card__v2-occlusion") as NodeListOf<HTMLElement>) {
+                    // 逐行拿矩形（getClientRects）：挖空折在行尾时 getBoundingClientRect 给的是把两行圈在一起的大框，
+                    // 会把同一行里旁边的挖空也圈进去，鼠标压着旁边那个时它也跟着揭开
+                    let on = false;
+                    for (const r of el.getClientRects()) {
+                        if (r.width === 0 || r.height === 0) continue;
+                        if (pt.x >= r.left && pt.x <= r.right && pt.y >= r.top && pt.y <= r.bottom) { on = true; break; }
+                    }
+                    if (on) hit.add(el);
+                }
+            }
+        }
+        for (const el of peered) {
+            if (hit.has(el)) continue;
+            el.classList.remove(PEEK);
+            peered.delete(el);
+        }
+        for (const el of hit) {
+            if (peered.has(el)) continue;
+            el.classList.add(PEEK);
+            peered.add(el);
+        }
+    };
+    const schedule = () => {
+        if (!frame) frame = requestAnimationFrame(update);
+    };
+    const onMove = (e: PointerEvent) => {
+        const target = e.target as Element | null;
+        if (!target || typeof target.closest !== "function" || !target.closest(".card__v2-session")) {
+            if (pt) { pt = null; schedule(); }
+            return;
+        }
+        pt = { x: e.clientX, y: e.clientY };
+        schedule();
+    };
+    const onLeave = () => {
+        pt = null;
+        schedule();
+    };
+    document.addEventListener("pointermove", onMove, true);
+    document.documentElement.addEventListener("pointerleave", onLeave);
+    window.addEventListener("blur", onLeave);
+    const cleanup = () => {
+        document.removeEventListener("pointermove", onMove, true);
+        document.documentElement.removeEventListener("pointerleave", onLeave);
+        window.removeEventListener("blur", onLeave);
+        if (frame) cancelAnimationFrame(frame);
+        frame = 0;
+        pt = null;
+        for (const el of peered) el.classList.remove(PEEK);
+        peered.clear();
+        // 只抹自己这一轮的登记（叫第二遍不会把后面新一轮的登记抹掉）
+        if (gOcclPeek.__tomato_zZmqus5PtYRi_occlPeek === cleanup) gOcclPeek.__tomato_zZmqus5PtYRi_occlPeek = undefined;
+    };
+    gOcclPeek.__tomato_zZmqus5PtYRi_occlPeek = cleanup;
+}
+
+/** 悬浮监听订「模式变化」拿到的退订函数：同一个模块实例里只订一次（插件重载=模块重新执行，这条留不下来） */
+let unsubOcclPeek: (() => void) | undefined;
+
+/** 按现在的模式装上或卸掉新式挖空的悬浮监听（「挖空显示」开关开着时才调）。新复习面只在 v2-active 下才有，
+ *  别的模式下一个监听都不挂，跟升级前一样。
+ *  插件加载时 loadCss 跑在探针前头（index.ts 里它排在 CardBox.onload 的预热之前），这会儿 peekFlashMode() 多半还是 null、
+ *  或者占位的 legacy-kernel，光看当下会漏：所以订住 onFlashModeChanged，结论落成 v2-active 时补装一次，后来又变成别的就卸。
+ *  已经装着就不重装：模式的结论「探不出来先顶着」再换回来也会通知一回，重装会把正揭着的挖空先合上。
+ *  事件总线从 window 上番茄自己挂的插件实例拿（loadCss 在 index.ts 的装载清单里，排在设置读完以后，那时已经挂好；
+ *  RiffNumberBox.onload 同款）；拿不到就只按当下的模式装，不补 */
+function syncOcclusionPeek() {
+    const installed = gOcclPeek.__tomato_zZmqus5PtYRi_occlPeek;
+    if (peekFlashMode() === "v2-active") {
+        if (!installed) installOcclusionPeek();
+    } else {
+        installed?.();
+    }
+    const bus = (globalThis as { window?: { tomato_zZmqus5PtYRi?: { pluginInstance?: { eventBus?: EventBus } } } })
+        .window?.tomato_zZmqus5PtYRi?.pluginInstance?.eventBus;
+    if (bus && !unsubOcclPeek) unsubOcclPeek = onFlashModeChanged(bus, () => syncOcclusionPeek());
+}
+
+/** 卸掉新式挖空的悬浮监听（document 上的 pointermove、documentElement 上的 pointerleave、window 上的 blur，连带没跑的那一帧和揭着的类）。
+ *  番茄停用、重载时 onunload 调（index.ts）。原先只有下一轮重设样式、模式离开 v2-active 时才卸：停用番茄不整页刷新的话，
+ *  新复习界面上的挖空照样一压就揭开。没装着就什么都不做，重复调不报错。
+ *  「只在 v2-active 下装」不变（装不装见 syncOcclusionPeek）；「模式变化」的订阅不用退——思源卸载插件时把事件总线销毁，回调自动失效 */
+export function uninstallOcclusionPeek() {
+    gOcclPeek.__tomato_zZmqus5PtYRi_occlPeek?.();
+}
+
 function load_cssShowFlashCardBlank() {
+    // 先卸上一轮装的悬浮监听：开关这轮是关的就到此为止，开着的话下面按模式重装
+    gOcclPeek.__tomato_zZmqus5PtYRi_occlPeek?.();
     if (!cssShowFlashCardBlank.get()) return;
     appendTomatoStyle(`
         .card__block--hidemark span[data-type~=mark]:hover {
@@ -300,7 +441,21 @@ function load_cssShowFlashCardBlank() {
         .card__block--hidemark span[data-type~=mark]:hover::before {
             content: "${SPACE + SPACE}";
         }
+        /* 思源 3.9.0 新机制的新式挖空（分组挖空）：span 带 inert，:hover 不触发，类由 installOcclusionPeek 按鼠标位置加。
+           内核的藏法在 _card.scss 的 .card__v2-occlusion（文字透明、金色底、内阴影，子元素 visibility:hidden），这里逐项揭开。
+           3.8 及更早没有这个类，这两条等于不存在；显示答案以后内核去掉了 card__v2-occlusion 类，也不命中。
+           加类的监听只在 v2-active 下装（syncOcclusionPeek），3.8 及更早上连监听都没有 */
+        .card__v2-occlusion.tomato-occl-peek {
+            color: inherit !important;
+            -webkit-text-fill-color: inherit !important;
+            background: transparent !important;
+            box-shadow: none !important;
+        }
+        .card__v2-occlusion.tomato-occl-peek > * {
+            visibility: visible;
+        }
     `)
+    syncOcclusionPeek();
 }
 
 function load_cssShowMemo() {

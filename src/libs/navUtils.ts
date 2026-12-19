@@ -125,8 +125,15 @@ export async function OpenSyFile2(
                 position = null;
                 keepCursor = false;
                 const tmp = afterOpen;
+                // 页签头要趁现在记：afterOpen 触发时聚焦的已经是摘抄文档的页签
+                const back = peekBackTarget();
                 afterOpen = () => {
-                    if (originID) {
+                    if (back) {
+                        if (back.head) setTimeout(() => {
+                            back.head.click();
+                            if (back.reviewTab) window.dispatchEvent(new CustomEvent(PeekReturnReviewEvent));
+                        }, 1500);
+                    } else if (originID) {
                         setTimeout(() => {
                             openTab({
                                 app: plugin.app,
@@ -165,6 +172,42 @@ export async function OpenSyFile2(
 //         });
 //     }
 // }
+
+/** peek 从复习页签里发起、1500ms 后切回了复习页签时发这个事件（window 上）。
+ *  切到非编辑器页签不触发编辑器的切换事件，刚才在前台打开的摘抄文档的浮条不会自己收、
+ *  会一直盖在复习界面上——渐进监听它收浮条（DigestProgressiveBox.execDigest）。 */
+export const PeekReturnReviewEvent = "tomato-peek-return-review";
+
+/**
+ * peek（瞄一眼）1500ms 后「回来」的去处。
+ *
+ * 老的复习界面下，来源文档自己开着页签，按来源块再开一次文档就等于切回去，返回 null=照旧。
+ * 思源 3.9.0 起复习界面里双击卡面，是在复习面内部起一个编辑器（内嵌编辑器开着时复习面带
+ * card__v2-session--editing 类），来源文档并没有页签——照旧开会多开一个原文档页签，人回不到
+ * 复习界面（2026-12-10 群反馈）。这种情况改成记下此刻聚焦的页签头：复习开在页签里=那就是
+ * 复习页签，复习开在浮窗里=背景页签原样还原（没有页签就什么都不点）。
+ */
+function peekBackTarget(): { head: HTMLElement | null; reviewTab: boolean } | null {
+    // 选法照思源自己找「当前页签」的写法（Tab.ts）：复习浮窗拿着焦点时页签所在的窗格不带
+    // layout__wnd--active，只认它会落空，所以再兜一层不限窗格的
+    const focusedHead = document.querySelector<HTMLElement>(".layout__wnd--active .layout-tab-bar .item--focus") ||
+        document.querySelector<HTMLElement>(".layout-tab-bar .item--focus");
+    // 开着内嵌编辑器的复习面可能不止一个（复习页签退到后台时它的编辑器还开着），只认当前露出来的那个
+    for (const editing of document.querySelectorAll<HTMLElement>(".card__v2-session--editing")) {
+        if (editing.closest(".b3-dialog")) {
+            // 浮窗不挡鼠标，人也可能在浮窗外的文档里摘抄——光标/选区还在内嵌编辑器里才算它发起的
+            if (editing.contains(document.activeElement) || editing.contains(getSelection()?.anchorNode ?? null)) {
+                return { head: focusedHead, reviewTab: false };
+            }
+            continue;
+        }
+        const panel = editing.closest<HTMLElement>(".layout-tab-container > *");
+        if (panel && focusedHead && panel.getAttribute("data-id") === focusedHead.getAttribute("data-id")) {
+            return { head: focusedHead, reviewTab: true };
+        }
+    }
+    return null;
+}
 
 export function getDockByType(type: string) {
     const layout: any = (window.siyuan as any)?.layout;

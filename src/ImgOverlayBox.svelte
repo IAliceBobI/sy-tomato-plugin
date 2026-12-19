@@ -1,6 +1,7 @@
 <script lang="ts">
     import { onMount } from "svelte";
     import { tomatoI18n } from "./tomatoI18n";
+    import { peekFlashMode } from "./libs/flashMode";
     import type { OverlayShape } from "./libs/imgOverlayData";
     import {
         OverlayEditModel, normToScreen, screenToNorm, viewScaleAt,
@@ -287,8 +288,13 @@
         <button class="b3-button b3-button--outline iov-btn" onclick={doDelete}>{tomatoI18n.删除选中}</button>
         <button class="b3-button b3-button--outline iov-btn" onclick={fitView}>{tomatoI18n.适应视图}</button>
         <div class="iov-sep iov-flex"></div>
-        <button class="b3-button b3-button--outline iov-btn" title={tomatoI18n.图片遮挡编辑器}
-            onclick={async () => { deck = await onToggleDeck(); }}>{deck ? tomatoI18n.移出闪卡 : tomatoI18n.加入闪卡}</button>
+        <!-- 闪卡开关让位给思源自带的图片遮挡（设计 01 第 7 节，决策表 32 行）：思源 3.9.0 新机制（v2-active）下不出这个钮，
+             编辑器只留画遮挡、保存。判别用同步的 peekFlashMode()：编辑器是用户点开的对话框，那时模式缓存早有值；
+             对话框每次点开重新渲染，不用订模式变化。3.8 及更早照旧 -->
+        {#if peekFlashMode() !== "v2-active"}
+            <button class="b3-button b3-button--outline iov-btn" title={tomatoI18n.图片遮挡编辑器}
+                onclick={async () => { deck = await onToggleDeck(); }}>{deck ? tomatoI18n.移出闪卡 : tomatoI18n.加入闪卡}</button>
+        {/if}
         <button class="b3-button b3-button--text iov-btn iov-btn--save" onclick={onExit}>{tomatoI18n.保存并退出}</button>
     </div>
 

@@ -39,7 +39,26 @@ export async function createRefDoc(notebookId: string, name: string, category?: 
     if (row?.id) {
         await updateAttr(row.id);
         if (tag_to_ref_add_card.get()) {
-            await siyuan.addRiffCards([row.id]);
+            // 命中已有文档这一支加卡（02 的 38 行）：新机制（v2-active）走 addCards，其余原调用原样包进箭头函数。
+            // 新机制下旧接口对「被取消过制卡的文档」说加成了、卡其实不回来（对表第 38 行），addCards 认得出这种块、把原卡救活；
+            // 块上已经有活卡的它不动。addCards 自己不抛（没做成的块进 failed），这里不用兜。
+            // 下面全新建文档那一支（新建的块不可能是被取消过制卡的）不动。
+            // ⚠适配层（flashMode、flashApi）在这里懒 import，不能写在模块顶层：本文件在 siyuanApi.ts 的依赖闭包里
+            //   （siyuanApi.ts → docUtils.ts 桶 → 本文件），顶层静态引 flashApi 会把 flashCardMarkDom 的模块顶层登记排到
+            //   siyuanApi.ts 的 `let cardMarkSync` 之前，整个插件装不进来（单测里是一加载就抛「cardMarkSync 未初始化」）。
+            //   懒 import 防循环，先例 writeTree.ts 的 realStorage。
+            //   3.8 上这两句也执行（开关开着就走到，不分新老路）。单文件产物里它们只是取已经求过值的模块的引用、没有副作用，
+            //   走哪条路由后面的 withV2 分。「单文件」不是动态导入自带的：这两句正处在循环依赖上，打包器（Vite 8 自带的
+            //   Rolldown）默认会把它们拆成单独的分块文件（Events-*.cjs、flashMode-*.cjs）；思源只把 index.js 和 kernel.js 发给
+            //   前端、页面上的 require 是 undefined，拆了包整个插件装不上，3.8 一样（loader.ts 的 requireFunc，12-15 实证）。
+            //   现在不拆，靠的是两个插件 vite.config.ts 里 build.rollupOptions.output 的 codeSplitting: false——渐进也打进了
+            //   本文件；这一行由 tests/unit/siyuanApiClosureGuard.test.ts 守着，构建以后另查产物里有没有 require("./。
+            const { withV2 } = await import("./flashMode");
+            const { addCards } = await import("./flashApi");
+            await withV2(
+                async () => { await addCards([row.id]); },
+                async () => { await siyuan.addRiffCards([row.id]); },
+            );
         }
         return row.id;
     }
