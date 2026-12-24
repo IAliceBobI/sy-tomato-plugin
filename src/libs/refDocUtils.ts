@@ -53,6 +53,9 @@ export async function createRefDoc(notebookId: string, name: string, category?: 
             //   前端、页面上的 require 是 undefined，拆了包整个插件装不上，3.8 一样（loader.ts 的 requireFunc，12-15 实证）。
             //   现在不拆，靠的是两个插件 vite.config.ts 里 build.rollupOptions.output 的 codeSplitting: false——渐进也打进了
             //   本文件；这一行由 tests/unit/siyuanApiClosureGuard.test.ts 守着，构建以后另查产物里有没有 require("./。
+            //   关了拆包不等于一定是单文件：本函数没人用的插件（仿写、工作台）里，Rolldown 仍会另吐一个没人引用的
+            //   flashApi-*.cjs（12-19 实证），各插件 vite.config.ts 里的 singleFileOnly 在写盘前把它丢掉；成因见
+            //   docs/agents/debugging/plugin-eng/tooling-build/chunk-splitting.md。
             const { withV2 } = await import("./flashMode");
             const { addCards } = await import("./flashApi");
             await withV2(

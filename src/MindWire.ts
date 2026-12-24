@@ -13,7 +13,7 @@ import { tomatoI18n } from "./tomatoI18n";
 import { lastVerifyResult, verifyKeyTomato } from "./libs/user";
 import { debugLog, isDevPort } from "./libs/logUtils";
 import { SegmentEnd, WordBox, arrowHeadLength, arrowHeadPath, blockWirePath, clampStubX, getEdgePoint, segmentLanes, shiftRect, stubAvoidShift, stubDir, stubEdgeShift, stubPos, toolbarAvoidShift, toolbarPos, toContentRect, wireViewState, wordWireGeometry } from "./libs/mindWireGeom";
-import { ARROWS_ATTR, DeletedWires, RELATIONS_ATTR, RELATION_COLOR, RelationKey, WORD_WIRE_HREF_PREFIX, WordWireItem, absentWireIds, arrowEndIndex, deletedWireIds, flipWireArrow, forgetDeletedWires, groupWordWires, makeWireId, mergeTipKeepHotkey, noteDeletedWires, orphanAttrPatch, parseArrows, parseRelations, PresenceMemo, presentWireIds, relationColor, toggleWireArrow, wireFragmentsJoined, wireIdFromHref, wirePresenceSql, wiresMissingFrom, wordClip, wordWireTip } from "./libs/mindWireData";
+import { ARROWS_ATTR, ContentMemo, DeletedWires, RELATIONS_ATTR, RELATION_COLOR, RelationKey, WORD_WIRE_HREF_PREFIX, WordWireItem, absentWireIds, arrowEndIndex, deletedWireIds, flipWireArrow, forgetDeletedWires, groupWordWires, makeWireId, mergeTipKeepHotkey, noteDeletedWires, orphanAttrPatch, parseArrows, parseRelations, PresenceMemo, presentWireIds, relationColor, toggleWireArrow, wireFragmentsJoined, wireIdFromHref, wirePresenceSql, wiresMissingFrom, wordClip, wordWireTip } from "./libs/mindWireData";
 import { pickStubChipsToProbe, STUB_PROBE_BUDGET, BATCH_BUDGET_MS, budgetPrefix } from "./libs/mindWireStubProbe";
 import { ADD_WHERES, AddSpot, AddWhere, CHAINS_ATTR, NODE_HREF_PREFIX, ChainModel, ChainNode, ChainRecord, NodeDeparture, RemovedNodes, appendChainNode, buildChainModels, chainNodesMissing, chainSegments, chainsWithNode, checkChainEnd, cleanupChains, dropLegacyEntries, flipChainArrow, groupNodeMarks, halfUpgradedLegacy, judgeLegacySelection, judgeSelection, legacyOnlyEndInDoc, legacySinglePlace, legacyUpgradePlan, linkFragmentsJoined, makeNodeId, markChainUpgraded, missingChainNodes, newChain, nodeFragmentsJoined, nodeIdFromHref, nodePresenceSql, nodesMissingFrom, noteRemovedNodes, parseChains, placeChainNode, reattachChainNodes, removeChain, removedNodeIds, resumableLegacyWires, reviveChainForNode, setChainRelation, toggleChainArrow, undoneChainNodes } from "./libs/mindWireChain";
 import { composeBegin, composeEnd, redrawAllowed } from "./libs/mindWireRedraw";
@@ -668,7 +668,7 @@ async function drawWireLayer(protyle: IProtyle, wl: WireLayer, skipChainCleanup 
             // （wiresGoneFromDoc）后才删；没确认成的一条都不删
             const candidates = absentWireIds(seen, attr?.[RELATIONS_ATTR], attr?.[ARROWS_ATTR]);
             if (candidates.length && !readOnly) {
-                const goneFromDoc = await wiresGoneFromDoc(protyle.block.rootID, candidates);
+                const goneFromDoc = await wiresGoneFromDoc(protyle.block.rootID, candidates, attr?.updated);
                 if (wl.gen != gen) return;
                 if (goneFromDoc?.size || knownDeleted?.size) {
                     // 等内核回话期间属性可能被改过（点了箭头钮、别的编辑器连了新线）：按最新的属性算；
@@ -749,7 +749,7 @@ async function drawWireLayer(protyle: IProtyle, wl: WireLayer, skipChainCleanup 
                     });
                     const toCheck = [...new Set([...goneInIndex, ...undone, ...(removedNodeIds(removedNodes, rootID) ?? [])])];
                     if (!toCheck.length) return null;
-                    const content = await docContent(rootID);
+                    const content = await docContent(rootID, attr?.updated);
                     if (wl.gen != gen || content === null) return null;
                     // 正文里也找不到才算没了（索引说没了的、撤到底的候选、插件自己刚摘掉标记的）
                     const goneNodes = new Set(nodesMissingFrom(content, toCheck));
@@ -854,7 +854,7 @@ async function drawWireLayer(protyle: IProtyle, wl: WireLayer, skipChainCleanup 
         // 分得出的是「缺的那个节点的标记还在不在文档里」；内核没答上来就不接着做，等它答上来的那回重画
         // （没确认成不动，和清理一个规矩）。用户点了还挂着旧链接的那一头照常接着做，不过这一问
             if (!readOnly && wordWireOn() && halfDone.length) {
-            const gone = await nodesGoneFromDoc(protyle.block.rootID, chainNodesMissing(attr?.[CHAINS_ATTR], halfDone, marksSeen));
+            const gone = await nodesGoneFromDoc(protyle.block.rootID, chainNodesMissing(attr?.[CHAINS_ATTR], halfDone, marksSeen), attr?.updated);
             if (wl.gen != gen) return;
             const ready = resumableLegacyWires(halfDone, attr?.[CHAINS_ATTR], marksSeen, gone);
             if (ready.length < halfDone.length) dlog(`half-upgraded not resumed root=${protyle.block.rootID} wires=${halfDone.filter((w) => !ready.includes(w)).join(",")}`);
@@ -946,11 +946,26 @@ async function missingInIndex(rootID: string, ids: string[], sqlOf: PresenceSql)
 }
 
 /** 第二级的正文：读文档正文（exportMdContent）。索引是异步队列、会滞后（同步刚合并进来的新线、刚连好的线都可能
- *  还查不到）；正文是事务当时落盘的。没读到（接口失败）→ null；读到了但没有 content → undefined */
-async function docContent(rootID: string): Promise<string | null | undefined> {
+ *  还查不到）；正文是事务当时落盘的。没读到（接口失败）→ null；读到了但没有 content → undefined。
+ *  updated＝这回重画开头读到的文档 updated，有就按它复用上回的正文（libs/mindWireData.ts 的 ContentMemo：
+ *  文档没改过就不再导，原先每回重画都导一回）。
+ *  显式传 refMode=0（原始文本）：复核只认正文里有没有 [词](#tomato-mindnode-号) 这种子串，不需要解析块引用。
+ *  不传的话跟用户「导出设置 → 块引用模式」走，设成「脚注＋锚点哈希」时内核要逐个引用去取被引用的块再递归——
+ *  一篇两百多个跨文档引用的文档本机实测一次 3.5～4.2 秒（其它模式 4 毫秒）；期间内核的别的请求全排队，
+ *  思源自己的检索、菜单、集市一起转圈（GitHub #85 用户录制：两回导出各占住内核 3.4 秒、14 秒）。
+ *  保鲜只给 2 分钟：编辑器里打字会刷文档的 updated（实例实测），可走 API 改块（别的插件重写块）不刷——那种情况下
+ *  正文变了键没变，靠过期兜底，最多晚 2 分钟复核 */
+const CONTENT_TTL_MS = 2 * 60_000;
+const contentMemo = new ContentMemo(CONTENT_TTL_MS);
+
+async function docContent(rootID: string, updated?: string | null): Promise<string | null | undefined> {
+    const memo = contentMemo.get(rootID, updated);
+    if (memo !== null) return memo;
     try {
-        const exported = await siyuan.call("/api/export/exportMdContent", { id: rootID }) as { content?: string } | null | undefined;
-        return exported?.content;
+        const exported = await siyuan.call("/api/export/exportMdContent", { id: rootID, refMode: 0 }) as { content?: string } | null | undefined;
+        const content = exported?.content;
+        if (typeof content === "string") contentMemo.put(rootID, updated, content);
+        return content;
     } catch (err) {
         dlog(`orphan content check error ${err}`);
         return null;
@@ -959,17 +974,17 @@ async function docContent(rootID: string): Promise<string | null | undefined> {
 
 /** 内核两级确认：候选线号／节点号里，哪些的标记真的已经不在这篇文档里。返回「没了的」集合——只含传进来
  *  的号；没确认成（接口失败、返回异常、索引里没有这篇文档、正文没读到）→ null，调用方一条都不删 */
-async function marksGoneFromDoc(rootID: string, ids: string[], sqlOf: PresenceSql, missingIn: MissingCheck): Promise<Set<string> | null> {
+async function marksGoneFromDoc(rootID: string, ids: string[], sqlOf: PresenceSql, missingIn: MissingCheck, updated?: string | null): Promise<Set<string> | null> {
     const missing = await missingInIndex(rootID, ids, sqlOf);
     if (!missing?.size) return missing;
-    const content = await docContent(rootID);
+    const content = await docContent(rootID, updated);
     return content === null ? null : new Set(missingIn(content, [...missing]));
 }
 
 /** 旧线的孤儿清理（按线号查 [词](#tomato-mindwire-线号)） */
-const wiresGoneFromDoc = (rootID: string, wireIds: string[]) => marksGoneFromDoc(rootID, wireIds, wirePresenceSql, wiresMissingFrom);
+const wiresGoneFromDoc = (rootID: string, wireIds: string[], updated?: string | null) => marksGoneFromDoc(rootID, wireIds, wirePresenceSql, wiresMissingFrom, updated);
 /** 新记法的清理（按节点号查 [词](#tomato-mindnode-节点号)，设计「六、出错怎么办」第 2 条：查的东西从线号换成节点标记） */
-const nodesGoneFromDoc = (rootID: string, nodeIds: string[]) => marksGoneFromDoc(rootID, nodeIds, nodePresenceSql, nodesMissingFrom);
+const nodesGoneFromDoc = (rootID: string, nodeIds: string[], updated?: string | null) => marksGoneFromDoc(rootID, nodeIds, nodePresenceSql, nodesMissingFrom, updated);
 
 /** 线对收集：块引用 + 互链（均限定本编辑器内；跨编辑器锚点在内容坐标系下无法表达，跳过） */
 function collectPairs(element: HTMLElement): [string, string][] {
@@ -2402,7 +2417,8 @@ async function legacyOnlyEnd(rootID: string, wireId: string, pageFrags: number):
     try {
         const indexed = await siyuan.sql(wirePresenceSql(rootID, [wireId]));
         if (!presentWireIds(indexed, [wireId])) return null;
-        const exported = await siyuan.call("/api/export/exportMdContent", { id: rootID }) as { content?: string } | null | undefined;
+        // refMode=0 的理由见 docContent（GitHub #85，2026-12-24）：跟用户导出设置走的话，脚注模式一次要几秒
+        const exported = await siyuan.call("/api/export/exportMdContent", { id: rootID, refMode: 0 }) as { content?: string } | null | undefined;
         return legacyOnlyEndInDoc(wireId, pageFrags, indexed, exported?.content);
     } catch (err) {
         dlog(`upgrade presence error ${err}`);
@@ -3524,6 +3540,7 @@ class MindWire {
         for (const [element, wl] of [...wireLayers]) disposeLayer(element, wl);
         // 问索引的回执同理：上一代问到的不作数
         indexMemo.clear();
+        contentMemo.clear();
 
         this.plugin.eventBus.on("open-menu-content", ({ detail }) => {
             // 单元格里右键时内核递来的是这一格的内层编辑器（events.protyle 记不到它），

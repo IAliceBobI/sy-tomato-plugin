@@ -338,6 +338,40 @@ export class PresenceMemo {
 /** 一组候选的记号：标记类型＋排过序的号（候选给的次序不算差异） */
 const presenceKey = (kind: string, ids: readonly string[]): string => kind + "\n" + [...ids].sort().join("\n");
 
+/** 正文复核的回执（GitHub #85，2026-12-24）：按文档记上回导出的正文，键＝文档的 updated。文档没改过 updated 就没变，
+ *  正文也没变，直接用上回的，不再导出。原先每回重画都导一回：索引对某几个节点答错了（索引里少块）的时候，复核说
+ *  「在」、什么都不写，下回重画照样再导——框选、开引用弹窗这类不改正文的操作也算重画；导出又跟用户「导出设置 →
+ *  块引用模式」走，脚注模式一次几秒，内核的别的请求全排在它后面。ttlMs 兜底（updated 一直没变也最多隔这么久再导
+ *  一回）；没给 updated 的不存不取（调用方没拿到属性就老老实实导）。now＝时钟，单测里拨 */
+export class ContentMemo {
+    private readonly docs = new Map<string, { updated: string; at: number; content: string }>();
+
+    constructor(private readonly ttlMs: number, private readonly now: () => number = Date.now) {}
+
+    /** 这篇文档 updated 没变时的上回正文。没存过、updated 变了、过期了、没给 updated → null */
+    get(rootId: string, updated: string | null | undefined): string | null {
+        if (!updated) return null;
+        const hit = this.docs.get(rootId);
+        if (!hit || hit.updated !== updated || this.now() - hit.at > this.ttlMs) return null;
+        return hit.content;
+    }
+
+    put(rootId: string, updated: string | null | undefined, content: string): void {
+        if (!updated || !content) return;
+        const now = this.now();
+        // 顺手清掉很久没碰的文档（关掉的文档不会自己来注销）
+        for (const [id, entry] of this.docs) {
+            if (now - entry.at > this.ttlMs * 10) this.docs.delete(id);
+        }
+        this.docs.set(rootId, { updated, at: now, content });
+    }
+
+    /** 全部忘掉（插件重新加载：上一代的回执不作数） */
+    clear(): void {
+        this.docs.clear();
+    }
+}
+
 /** 第二级——拿文档正文复核（exportMdContent 的 content）：正文里找不到标记 [词](#tomato-mindwire-线号)
  *  的线号才算没了。段落、标题、列表、表格、引用里都是这一种写法。没拿到正文（读失败/空）→ 一个都
  *  不确认没了。按带闭合括号的整段标记找，mw1 的标记不替 mw12 作数 */
