@@ -12,7 +12,7 @@
 //   （判「孤儿」要宿主都渲染出来，虚拟滚动下会把合法的批注块误判，所以不做自动降级）
 import { siyuan } from "./utils";
 import { ANNOTATIONS_ATTR, findAnnotation, isBlockId, parseAnnotations, updateAnnotation } from "./annotationsAttr";
-import { ANNO_BLOCK_HOST_ATTR, ANNO_BLOCK_ID_ATTR, annoBlockEvents, annoBlockMarkdown, annoInsertAnchor, annoTextFromBlockKramdown, sameAnnoText, type AnnoWatch, type BlockOp } from "./annoBlock";
+import { ANNO_BLOCK_HOST_ATTR, ANNO_BLOCK_ID_ATTR, annoBlockEvents, annoBlockMarkdown, annoHostAnchorOf, annoInsertAnchor, annoTextFromBlockKramdown, sameAnnoText, type AnnoWatch, type BlockOp } from "./annoBlock";
 import { debugLog } from "./logUtils";
 
 /** 块里改了字之后，这么多时间内连着的几下合成一次同步 */
@@ -66,8 +66,18 @@ function parentBlockIdOf(blockId: string): string {
 // 落块、写块、删块
 // ---------------------------------------------------------------------------
 
+/** 宿主的锚文字（给块里那条静态引用用）；宿主读不出来了（删了、在关着的笔记本里）回空串，退回动态引用，不挡落块 */
+async function hostAnchorOf(hostId: string): Promise<string> {
+    try {
+        const kd = (await siyuan.getBlockKramdown(hostId) as { kramdown?: string } | null)?.kramdown ?? "";
+        return annoHostAnchorOf(kd);
+    } catch {
+        return "";
+    }
+}
+
 async function insertAfter(previousID: string, text: string, annoId: string, hostId: string): Promise<string> {
-    const r = (await siyuan.insertBlockAfter(annoBlockMarkdown(text, annoId, hostId), previousID)) as
+    const r = (await siyuan.insertBlockAfter(annoBlockMarkdown(text, annoId, hostId, await hostAnchorOf(hostId)), previousID)) as
         | { doOperations?: { id?: string }[] }[]
         | null;
     const bid = r?.[0]?.doOperations?.[0]?.id ?? "";
@@ -113,7 +123,7 @@ export async function writeAnnoBlock(bid: string, text: string): Promise<boolean
         const annoId = attrs[ANNO_BLOCK_ID_ATTR];
         const hostId = attrs[ANNO_BLOCK_HOST_ATTR];
         if (typeof annoId !== "string" || !annoId || !isBlockId(hostId)) return false;
-        await siyuan.updateBlock(bid, annoBlockMarkdown(text, annoId, hostId));
+        await siyuan.updateBlock(bid, annoBlockMarkdown(text, annoId, hostId, await hostAnchorOf(hostId)));
         selfWrote.set(bid, text);
         try {
             indexFromKramdown(bid, annoId, (await siyuan.getBlockKramdown(bid) as { kramdown?: string } | null)?.kramdown ?? "");

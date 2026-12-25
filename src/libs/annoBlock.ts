@@ -6,6 +6,12 @@
 // - 往返一致（3.8.12 实测）：彩字、自定义高亮、行内代码、公式、块引用、块链接、标签、下划线、上下标、
 //   键盘键、嵌套引述、列表、代码围栏落一圈回来原样。两个例外，写进了帮助：指向不存在块的引用语法会被
 //   内核解析掉（落成锚文本或裸 id）；代码块、行内代码里的字面属性行在「草稿壳剥除」那一头本来就会丢
+// - 块里自带一行指向宿主的块引用（2026-12-25，用户642533 提）：批注块被引用、被嵌到别处时看得出说的是原文哪段。
+//   写在正文下面、隔一个空行；读回正文时只剥「引用的是宿主块」的那一行——用户自己在批注里写的块引用
+//   形态同款，靠 id 区分，不能按「所有 (( 行」剥。宿主块被删后内核把引用吃成裸 id，那一行也认
+// - 块里自带一行指向宿主的块引用（2026-12-25，用户642533 提）：批注块被引用、被嵌到别处时看得出说的是原文哪段。
+//   写在正文下面、隔一个空行；读回正文时只剥「引用的是宿主块」的那一行——用户自己在批注里写的块引用
+//   形态同款，靠 id 区分，不能按「所有 (( 行」剥。宿主块被删后内核把引用吃成裸 id，那一行也认
 // - 同一个锚点连插两块，新的排在旧的前面（内核行为）：要让同一段落的多条批注按写的先后排，
 //   新块得插在「宿主 + 紧挨着的本宿主批注块」那一串的末尾
 import { ANNO_BLOCK_HOST_ATTR, ANNO_BLOCK_ID_ATTR } from "./annotationsAttr";
@@ -23,6 +29,8 @@ const FENCE_RE = /^\s*(?:>\s*)*(?:```|~~~)/;
 const CONTAINER_IAL_RE = /^\{:\s.*\}$/;
 /** 批注块容器自己的空引述行：顶格、单独一个 >。嵌套引述里的空行是 `> >`，不是它 */
 const CONTAINER_BLANK_RE = /^>$/;
+/** 容器属性行里的宿主块 id（内核按字母排属性、位置不固定，按键名取值） */
+const HOST_ATTR_RE = new RegExp(`(?:^|\\s)${ANNO_BLOCK_HOST_ATTR}="(\\d{14}-[0-9a-z]{7})"`);
 /** 空行，或只剩引述符号的空行 */
 const BLANK_QUOTE_RE = /^[\s>]*$/;
 
@@ -33,22 +41,65 @@ function assertAttrValue(name: string, value: string): void {
     }
 }
 
-/** 批注正文（草稿 kramdown）→ 引述块 markdown，末尾带身份属性行。首尾空白行先剥 */
-export function annoBlockMarkdown(text: string, annoId: string, hostId: string): string {
+/** 宿主引用的锚文本上限：引用在界面上会自己截，存太长没意义 */
+export const ANNO_HOST_ANCHOR_MAX = 200;
+
+/** 宿主块的 kramdown → 引用锚文本：取它的纯文字（剥属性行、行内 id、markdown 标记、零宽字符），压空白，截到上限 */
+export function annoHostAnchorOf(hostKramdown: string): string {
+    const plain = (hostKramdown ?? "")
+        .split("\n")
+        .filter((l) => !IAL_LINE_RE.test(l) && !CONTAINER_IAL_RE.test(l.trim()))
+        .join(" ")
+        .replace(IAL_INLINE_RE, "")
+        // 行内标记：加粗/斜体/删线/高亮/代码围栏符号、链接只留文字、引用只留锚文本
+        .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+        .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+        .replace(/\(\([^\s)]*\s+("[^"]*"|'[^']*')\)\)/g, "$1")
+        .replace(/\(\([^)]*\)\)/g, "")
+        .replace(/[`*~=>#\-]+/g, " ")
+        .replace(/[\u200b\u00a0]/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+    return [...plain].slice(0, ANNO_HOST_ANCHOR_MAX).join("");
+}
+
+/** 批注正文（草稿 kramdown）→ 引述块 markdown，末尾带身份属性行。首尾空白行先剥。
+ *  hostText=宿主的锚文字（annoHostAnchorOf 的产物）：给了写静态引用，块里自带原文——批注块被嵌到别的文档、
+ *  宿主不在那儿也看得出说的是哪段；没给退回动态引用。锚文字里的引号不能进引用语法，去掉 */
+export function annoBlockMarkdown(text: string, annoId: string, hostId: string, hostText = ""): string {
     assertAttrValue(ANNO_BLOCK_ID_ATTR, annoId);
     assertAttrValue(ANNO_BLOCK_HOST_ATTR, hostId);
     const body = (text ?? "").replace(/^[\n\u200b]+|[\n\u200b]+$/g, "");
     const lines = (body === "" ? [] : body.split("\n")).map((l) => (l.trim() === "" ? ">" : `> ${l}`));
+    // 正文下面隔一个空行，带一行指向宿主的块引用（空正文=纯划线不落块，不会只剩一条引用）
+    const anchor = (hostText ?? "").replace(/["\n\r\u200b]/g, "").trim().slice(0, ANNO_HOST_ANCHOR_MAX);
+    lines.push(">", anchor ? `> ((${hostId} "${anchor}"))` : `> ((${hostId}))`);
     lines.push(">");
     return `${lines.join("\n")}\n{: ${ANNO_BLOCK_ID_ATTR}="${annoId}" ${ANNO_BLOCK_HOST_ATTR}="${hostId}"}`;
 }
 
+/** 从批注块自己的 kramdown 里认出宿主块 id（容器属性行带着；读不出回空串） */
+export function annoHostIdFromKramdown(kramdown: string): string {
+    const m = (kramdown ?? "").match(HOST_ATTR_RE);
+    return m?.[1] ?? "";
+}
+
+/** 去掉引述前缀后的一行，是不是我们写进去的那条宿主引用：`((宿主id …` 形态，或宿主被删后内核吃剩下的裸 id。
+ *  引用的是别的块（用户自己写的引用）不算；零宽字符内核会随手加，比之前先清掉 */
+function isHostRefLine(stripped: string, hostId: string): boolean {
+    if (!hostId) return false;
+    const s = stripped.replace(/[\u200b]/g, "").trim();
+    return s.startsWith(`((${hostId}`) || s === hostId || s === `'${hostId}'` || s === `"${hostId}"`;
+}
+
 /** 批注块的 kramdown → 批注正文：去一层引述前缀，剥每一段和列表的属性行，剥行内带 id 的属性。
  *  末尾先摘容器自己的属性行和空引述行（它们一定在最后、顶格；嵌套引述里的 `> >` 空行是内容，留着）。
+ *  再剥掉指向宿主的那一行引用和它前面的空引述行（宿主 id 从容器属性行读，见文件头）。
  *  代码围栏里的内容原样（字面属性行、> 开头的行都只是少了内核加的那一层前缀）；
  *  围栏没闭合时后面全当代码保护，只有容器自己的属性行照摘 */
 export function annoTextFromBlockKramdown(kramdown: string): string {
     const lines = (kramdown ?? "").split("\n");
+    const hostId = annoHostIdFromKramdown(kramdown);
     while (lines.length > 0 && lines[lines.length - 1].trim() === "") lines.pop();
     if (lines.length > 0 && CONTAINER_IAL_RE.test(lines[lines.length - 1].trim())) lines.pop();
     while (lines.length > 0 && CONTAINER_BLANK_RE.test(lines[lines.length - 1])) lines.pop();
@@ -60,6 +111,9 @@ export function annoTextFromBlockKramdown(kramdown: string): string {
             out.push(line);
         } else if (fence) {
             out.push(line);
+        } else if (isHostRefLine(line.replace(QUOTE_PREFIX_RE, ""), hostId)) {
+            // 我们写的那条宿主引用：连前面紧挨着的空引述行一起摘掉，正文里不留尾巴
+            if (out.length > 0 && CONTAINER_BLANK_RE.test(out[out.length - 1])) out.pop();
         } else if (!IAL_LINE_RE.test(line)) {
             out.push(line.replace(IAL_INLINE_RE, ""));
         }
